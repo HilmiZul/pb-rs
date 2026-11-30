@@ -16,11 +16,13 @@ use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use futures_util::StreamExt;
 use pb_core::collections::Collection;
 use pb_core::records::Record;
 use pb_core::tokens;
 use pb_core::validation::{self, Errors};
 use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
 
 use crate::auth::{require_superuser, Db};
 use crate::error::ApiError;
@@ -161,6 +163,59 @@ fn normalize_upload_name(name: &str, data: &[u8]) -> String {
         pb_core::ids::random_string_with_alphabet(10, ALPHABET),
         clean_ext
     )
+}
+
+fn invalid_mime_error(name: &str, prefix: &[u8]) -> ApiError {
+    let normalized = normalize_upload_name(name, prefix);
+    validation_error(
+        "file",
+        validation::leaf(
+            "validation_invalid_mime_type",
+            format!(
+                "\"{}\" mime type must be one of: application/zip.",
+                normalized
+            ),
+        ),
+    )
+}
+
+/// The oracle stores uploads under the browser-provided file name. Keep only
+/// the last path component so a crafted name cannot escape `pb_data/backups`.
+fn upload_file_name(name: &str) -> String {
+    let last = name.replace('\\', "/");
+    match last.rsplit('/').next() {
+        Some(".") | Some("..") | None => String::new(),
+        Some(name) => name.trim().to_string(),
+    }
+}
+
+/// A partially written upload, removed unless it is renamed into place.
+struct PendingUpload {
+    path: PathBuf,
+    committed: bool,
+}
+
+impl PendingUpload {
+    fn new(dir: &FsPath) -> Self {
+        let suffix =
+            pb_core::ids::random_string_with_alphabet(16, "abcdefghijklmnopqrstuvwxyz0123456789");
+        Self {
+            path: dir.join(format!(".pb_upload_{suffix}.tmp")),
+            committed: false,
+        }
+    }
+
+    fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for PendingUpload {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 fn now_timestamp(conn: &rusqlite::Connection, format: &str) -> String {
@@ -455,43 +510,70 @@ pub async fn upload(
 ) -> Result<StatusCode, ApiError> {
     require_superuser(&db, &headers)?;
 
-    let mut file: Option<(String, Bytes)> = None;
-    while let Some(field) = multipart
+    let dir = backups_dir();
+    fs::create_dir_all(&dir).map_err(|e| ApiError::internal(e.to_string()))?;
+
+    // Stream the file straight to a temporary file. Buffering a multi-GB
+    // archive in memory with `field.bytes()` would exhaust RAM and axum's
+    // default 2MB body limit rejects it before we get here (the route disables
+    // that limit).
+    let mut uploaded: Option<(String, PendingUpload, [u8; 4], usize)> = None;
+    while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|e| ApiError::bad_request(format!("Failed to upload backup. {e}")))?
     {
-        if field.name() == Some("file") {
-            let name = field.file_name().unwrap_or("").to_string();
-            let data = field
-                .bytes()
+        if field.name() != Some("file") {
+            continue;
+        }
+
+        let name = upload_file_name(field.file_name().unwrap_or(""));
+        let pending = PendingUpload::new(&dir);
+        let mut out = tokio::fs::File::create(&pending.path)
+            .await
+            .map_err(|e| ApiError::bad_request(format!("Failed to upload backup. {e}")))?;
+        let mut prefix = [0u8; 4];
+        let mut prefix_len = 0usize;
+
+        while let Some(chunk) = field
+            .next()
+            .await
+            .transpose()
+            .map_err(|e| ApiError::bad_request(format!("Failed to upload backup. {e}")))?
+        {
+            if prefix_len < prefix.len() {
+                let take = (prefix.len() - prefix_len).min(chunk.len());
+                prefix[prefix_len..prefix_len + take].copy_from_slice(&chunk[..take]);
+                prefix_len += take;
+            }
+            out.write_all(&chunk)
                 .await
                 .map_err(|e| ApiError::bad_request(format!("Failed to upload backup. {e}")))?;
-            file = Some((name, data));
-            break;
         }
+        out.flush()
+            .await
+            .map_err(|e| ApiError::bad_request(format!("Failed to upload backup. {e}")))?;
+        drop(out);
+
+        uploaded = Some((name, pending, prefix, prefix_len));
+        break;
     }
 
-    let Some((name, data)) = file else {
+    let Some((name, mut pending, prefix, prefix_len)) = uploaded else {
         return Err(validation_error("file", validation::required()));
     };
-    let valid_zip = zip::ZipArchive::new(std::io::Cursor::new(&data)).is_ok();
-    if name.is_empty() || !valid_zip {
-        let normalized = normalize_upload_name(&name, &data);
-        return Err(validation_error(
-            "file",
-            validation::leaf(
-                "validation_invalid_mime_type",
-                format!(
-                    "\"{}\" mime type must be one of: application/zip.",
-                    normalized
-                ),
-            ),
-        ));
+
+    if name.is_empty() {
+        return Err(invalid_mime_error(&name, &prefix[..prefix_len]));
     }
 
-    let dir = backups_dir();
-    fs::create_dir_all(&dir).map_err(|e| ApiError::internal(e.to_string()))?;
+    let valid_zip = fs::File::open(&pending.path)
+        .map(|file| zip::ZipArchive::new(file).is_ok())
+        .unwrap_or(false);
+    if !valid_zip {
+        return Err(invalid_mime_error(&name, &prefix[..prefix_len]));
+    }
+
     let path = dir.join(&name);
     if path.exists() {
         return Err(validation_error(
@@ -502,8 +584,10 @@ pub async fn upload(
             ),
         ));
     }
-    fs::write(&path, &data)
+
+    fs::rename(&pending.path, &path)
         .map_err(|e| ApiError::bad_request(format!("Failed to upload backup. {e}")))?;
+    pending.commit();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -715,5 +799,116 @@ pub fn prune_auto_backups(max_keep: usize) {
     while names.len() > max_keep {
         let oldest = names.remove(0);
         let _ = fs::remove_file(dir.join(oldest));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+    use std::io::Write as _;
+    use std::net::SocketAddr;
+    use tower::ServiceExt;
+
+    fn test_dir() -> PathBuf {
+        let suffix =
+            pb_core::ids::random_string_with_alphabet(12, "abcdefghijklmnopqrstuvwxyz0123456789");
+        std::env::temp_dir().join(format!("pb-rs-backup-upload-{suffix}"))
+    }
+
+    /// A stored (uncompressed) zip larger than axum's 2MB default body limit.
+    fn large_zip() -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut out));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("blob.bin", options).unwrap();
+        zip.write_all(&vec![7u8; 3 * 1024 * 1024]).unwrap();
+        zip.finish().unwrap();
+        out
+    }
+
+    #[tokio::test]
+    async fn upload_accepts_archive_larger_than_default_body_limit() {
+        let dir = test_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join(pb_core::DATA_DB);
+
+        let token = {
+            let conn = pb_core::db::open(&db_path).unwrap();
+            pb_core::migrations::migrate_data(&conn).unwrap();
+            pb_core::seed::seed(&conn).unwrap();
+            let record =
+                pb_core::superusers::upsert(&conn, "admin@example.com", "pass12345678").unwrap();
+            let collection =
+                Collection::find(&conn, pb_core::superusers::COLLECTION_NAME_SUPERUSERS)
+                    .unwrap()
+                    .unwrap();
+            let secret = collection.token_secret("authToken").unwrap();
+            let key = tokens::signing_key(record.token_key(), secret);
+            let claims = tokens::RecordClaims::auth(record.id(), &collection.id, false);
+            tokens::new_jwt(&claims, &key, 3600).unwrap()
+        };
+
+        let db = Db::open(&db_path, 4).unwrap();
+        let app = crate::router(db, None, Some(dir.clone()), None, None, None);
+
+        let zip = large_zip();
+        assert!(zip.len() > 2 * 1024 * 1024);
+        let boundary = "----pb-rs-upload-test";
+        let mut body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"large.zip\"\r\nContent-Type: application/zip\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(&zip);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/backups/upload")
+                    .header(header::AUTHORIZATION, token)
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .extension(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>().unwrap()))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let status = response.status();
+        if status != StatusCode::NO_CONTENT {
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            panic!(
+                "unexpected status {status}: {}",
+                String::from_utf8_lossy(&body)
+            );
+        }
+        assert_eq!(
+            fs::read(dir.join("backups").join("large.zip")).unwrap(),
+            zip
+        );
+
+        let leftovers: Vec<_> = fs::read_dir(dir.join("backups"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".pb_upload_")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "temporary upload was not cleaned up");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

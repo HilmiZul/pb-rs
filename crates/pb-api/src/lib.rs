@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -196,7 +196,13 @@ pub fn router(db: auth::Db, ui_dir: Option<PathBuf>, data_dir: Option<PathBuf>, 
         .route("/realtime", get(records::realtime_connect).post(records::realtime_subscribe))
         .route("/batch", post(batch::batch_transaction))
         .route("/backups", get(backups::list).post(backups::create))
-        .route("/backups/upload", post(backups::upload))
+        // Backup archives can be many GB. axum's extractors default to a 2MB
+        // body limit, which would reject them before the handler runs. The
+        // handler streams the upload to disk instead of buffering it in RAM.
+        .route(
+            "/backups/upload",
+            post(backups::upload).layer(DefaultBodyLimit::disable()),
+        )
         .route(
             "/backups/:key",
             get(backups::download).delete(backups::delete),
