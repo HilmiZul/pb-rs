@@ -105,10 +105,31 @@ if [[ "$ref_type" != "tag" ]] && command -v gh >/dev/null 2>&1 && [[ -n "${GITHU
   fi
 fi
 
+# Paths whose changes can alter the released binary or its contents. Docs,
+# tooling, specs and CI changes must not produce a new release on their own.
+source_paths=(crates ui Cargo.toml Cargo.lock)
+
+# Only source changes justify a new release. Tag pushes, already tagged HEAD
+# commits and manual dispatches are explicit release requests and bypass the
+# gate. Without a previous tag there is no baseline, so release anyway.
+source_changed=true
+if [[ "$ref_type" != "tag" && -z "$current_tag" && "${EVENT_NAME:-push}" != "workflow_dispatch" ]]; then
+  base="$(latest_tag)"
+  if [[ -n "$base" ]] && git diff --quiet "$base" HEAD -- "${source_paths[@]}"; then
+    source_changed=false
+  fi
+fi
+
+if [[ "$skip" != "true" && "$source_changed" != "true" ]]; then
+  echo "no source changes since ${base:-the last release}; skipping this run" >&2
+  skip=true
+fi
+
 {
   echo "version=${version}"
   echo "tag=${tag}"
   echo "previous_tag=${previous_tag}"
   echo "cliff_args=${cliff_args}"
+  echo "source_changed=${source_changed}"
   echo "skip=${skip}"
 } >> "$GITHUB_OUTPUT"
