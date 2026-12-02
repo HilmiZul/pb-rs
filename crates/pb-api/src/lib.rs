@@ -28,6 +28,7 @@ pub mod realtime;
 pub mod records;
 pub mod settings;
 pub mod sql;
+pub mod systemui;
 
 use auth::Db;
 
@@ -84,6 +85,12 @@ pub fn router(db: auth::Db, ui_dir: Option<PathBuf>, data_dir: Option<PathBuf>, 
     if let Some(ac) = aux_db {
         let _ = records::AUX_DB.set(ac);
     }
+    if let Some(dir) = &ui_dir {
+        systemui::set_index_css(systemui::index_css_for_dir(dir));
+    } else {
+        systemui::set_index_css(None);
+    }
+
     let allowed_origins = allowed_origins.unwrap_or_default();
     let allowed_origins = if allowed_origins.is_empty() {
         vec!["*".to_string()]
@@ -214,6 +221,10 @@ pub fn router(db: auth::Db, ui_dir: Option<PathBuf>, data_dir: Option<PathBuf>, 
         .route(
             "/oauth2-redirect",
             get(oauth2_redirect::oauth2_redirect).post(oauth2_redirect::oauth2_redirect),
+        )
+        .route(
+            "/oauth2-redirect/confirm",
+            post(oauth2_redirect::oauth2_redirect_confirm),
         );
 
     // PocketBase's router has no method-specific 405: an unmatched

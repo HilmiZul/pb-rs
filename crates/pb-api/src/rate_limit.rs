@@ -116,6 +116,22 @@ pub fn clean() {
     }
 }
 
+/// Internal `checkRateLimit` for handlers that always enforce a rule,
+/// regardless of the global rate-limit enable flag or excluded IPs.
+///
+/// The OAuth2 redirect confirmation uses this with 3 requests / 180 seconds.
+pub(crate) fn internal_allowed(rt_id: &str, max_allowed: i64, interval: i64, key: &str) -> bool {
+    // `checkRateLimit` initializes the limiter store even when the client IP
+    // is empty (the request is then allowed without consuming a slot).
+    mark_initialized();
+
+    if key.is_empty() {
+        return true;
+    }
+
+    is_allowed(rt_id, max_allowed, interval, key)
+}
+
 fn is_allowed(rt_id: &str, max_allowed: i64, interval: i64, key: &str) -> bool {
     // Each limiter keeps one fixed-window client per IP.
     let map_key = format!("{rt_id}\u{0}{key}");

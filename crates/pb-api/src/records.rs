@@ -1201,12 +1201,24 @@ pub async fn auth_with_oauth2(
         })
         .unwrap_or_default();
     let email = user_json.get("email").and_then(Value::as_str).unwrap_or("").to_string();
-    let name = user_json
+    let mut name = user_json
         .get("name")
         .or_else(|| user_json.get("login"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+
+    // Apple only returns the user's name in the first redirect response. The
+    // redirect handler stores it under the auth code; consume it here.
+    if provider_name == "apple" && name.is_empty() {
+        let name_key = format!("@redirect_name_{code}");
+        if let Some(stored) = crate::oauth2_redirect::store_get(&name_key) {
+            crate::oauth2_redirect::store_remove(&name_key);
+            name = stored;
+        } else {
+            tracing::debug!("missing or already removed Apple user's name");
+        }
+    }
 
     let mut record_ref: Option<String> = None;
     let ext_sql = "SELECT recordRef FROM _externalAuths WHERE collectionRef = ?1 AND provider = ?2 AND providerId = ?3 LIMIT 1";
@@ -4236,7 +4248,6 @@ pub async fn realtime_connect(
 
 pub async fn realtime_subscribe(
     State(db): State<Db>,
-    connect_info: Option<ConnectInfo<std::net::SocketAddr>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
@@ -4312,18 +4323,7 @@ pub async fn realtime_subscribe(
         }
     }
 
-    let settings = {
-        let conn = db
-            .lock()
-            .map_err(|_| ApiError::internal("database lock poisoned"))?;
-        pb_core::settings::load(&conn).unwrap_or_default()
-    };
-    let addr = connect_info.map(|info| info.0);
-    let real_ip = crate::rate_limit::real_ip(&headers, &settings, addr);
-
-    // The first `@oauth2` subscription stores its IP so the redirect handler
-    // can accept it as a fallback for multi-interface clients.
-    broker.set_subscriptions(client_id, subscriptions, current_auth, &real_ip);
+    broker.set_subscriptions(client_id, subscriptions, current_auth);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -4736,12 +4736,7 @@ mod tests {
             "rttopic/*?options={}",
             urlencoding::encode(&json!({"query": {"filter": "title = 'match'"}}).to_string())
         );
-        broker.set_subscriptions(
-            &client_id,
-            vec![plain.clone(), filtered.clone()],
-            None,
-            "127.0.0.1",
-        );
+        broker.set_subscriptions(&client_id, vec![plain.clone(), filtered.clone()], None);
 
         broadcast_record(&conn, &collection, &record, "create");
 

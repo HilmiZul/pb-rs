@@ -1,23 +1,24 @@
-//! `GET/POST /api/oauth2-redirect` — OAuth2 realtime subscription redirect.
+//! `GET/POST /api/oauth2-redirect` and `POST /api/oauth2-redirect/confirm`.
 //!
-//! Mirrors `.upstream/apis/record_auth_with_oauth2_redirect.go`: validates the
-//! realtime client identified by `state`, pushes the redirect payload over the
-//! `@oauth2` subscription, then redirects the browser to the success/failure
-//! hash route depending on whether a code was delivered.
+//! Mirrors `.upstream/apis/record_auth_with_oauth2_redirect.go` (v0.43.0):
+//! validates the realtime client identified by `state`, pushes the redirect
+//! payload over the `@oauth2` subscription, and renders the server-side
+//! success/failure/confirmation pages.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Mutex, OnceLock};
 
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{Method, StatusCode};
-use axum::response::IntoResponse;
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
 
 use crate::rate_limit;
+use crate::systemui;
 use crate::{realtime, Db};
 
-#[derive(Deserialize, Default, Clone)]
+#[derive(Deserialize, Serialize, Default, Clone)]
 struct RedirectData {
     #[serde(default, rename = "state")]
     state: String,
@@ -27,6 +28,8 @@ struct RedirectData {
     error: String,
     #[serde(default, rename = "user")]
     apple_user: String,
+    #[serde(default, rename = "key", skip_serializing)]
+    key: String,
 }
 
 #[derive(Serialize)]
@@ -78,130 +81,276 @@ pub fn store_remove(key: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// Handler
+// Handlers
 // ---------------------------------------------------------------------------
 
 pub async fn oauth2_redirect(
     State(db): State<Db>,
     connect_info: Option<ConnectInfo<SocketAddr>>,
     req: Request,
-) -> impl IntoResponse {
+) -> Response {
     let method = req.method().clone();
     let headers = req.headers().clone();
+    let real_ip = real_ip_for(&db, &headers, connect_info.map(|c| c.0));
 
-    let settings = {
-        let conn = db.lock().unwrap();
-        pb_core::settings::load(&conn).ok()
+    let Some(data) = parse_redirect_request(method, &headers, req).await else {
+        return failure_response();
+    };
+
+    if data.state.is_empty() {
+        tracing::warn!(user_ip = %real_ip, "Missing OAuth2 state parameter");
+        return failure_response();
     }
-    .unwrap_or_default();
-    let addr = connect_info.map(|c| c.0);
-    let real_ip = rate_limit::real_ip(&headers, &settings, addr);
-
-    // Parse the redirect payload.
-    let data = if method == Method::GET {
-        Some(parse_query(req.uri().query().unwrap_or("")))
-    } else {
-        let content_type = headers
-            .get(axum::http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let (_parts, body) = req.into_parts();
-        let bytes = axum::body::to_bytes(body, 1024 * 1024)
-            .await
-            .unwrap_or_default();
-        if bytes.is_empty() {
-            Some(RedirectData::default())
-        } else {
-            parse_body(&content_type, &bytes)
-        }
-    };
-
-    let Some(data) = data else {
-        return failure_redirect(method);
-    };
 
     let broker = realtime::broker();
-
-    // Client validation.
-    let Some((stored_ip, _stored_auth)) = broker.client_state(&data.state) else {
-        return failure_redirect(method);
+    let Some((connection_ip, _)) = broker.client_state(&data.state) else {
+        tracing::warn!(
+            client_id = %data.state,
+            user_ip = %real_ip,
+            "Missing or invalid OAuth2 subscription client"
+        );
+        return failure_response();
     };
-
-    let subs = broker.subscriptions(&data.state).unwrap_or_default();
-    let has_oauth = subs
-        .iter()
-        .any(|s| realtime::subscription_topic(s) == realtime::OAUTH2_SUBSCRIPTION_TOPIC);
-    if !has_oauth {
-        return failure_redirect(method);
+    if !broker.has_subscription(&data.state, realtime::OAUTH2_SUBSCRIPTION_TOPIC) {
+        tracing::warn!(
+            client_id = %data.state,
+            user_ip = %real_ip,
+            "Missing or invalid OAuth2 subscription client"
+        );
+        return failure_response();
     }
 
-    // IP check. Besides the connection IP, the oracle also accepts the IP of
-    // the first `@oauth2` subscription request as a fallback to cover clients
-    // using multiple network interfaces during the OAuth2 flow.
-    let subscription_ip = broker
-        .oauth2_subscription_ip(&data.state)
-        .unwrap_or_default();
-    if !stored_ip.is_empty() && stored_ip != real_ip && real_ip != subscription_ip {
-        return failure_redirect(method);
-    }
-
-    // Apple user name stashing (non-critical).
-    if !data.apple_user.is_empty() && data.error.is_empty() && !data.code.is_empty() {
-        let name_key = format!("@redirect_name_{}", data.code);
-        if name_key.len() <= 1000 {
-            if let Ok(parsed) = serde_json::from_str::<AppleUser>(&data.apple_user) {
-                let full = format!("{} {}", parsed.name.first_name, parsed.name.last_name);
-                let truncated: String = full.chars().take(150).collect();
-                let trimmed = truncated.trim().to_string();
-                if !trimmed.is_empty() {
-                    store_set(name_key.clone(), trimmed);
-                    let key = name_key;
-                    tokio::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                        store_remove(&key);
-                    });
-                }
+    if !data.code.is_empty() && data.error.is_empty() {
+        // temporary store the Apple user's name so that it can be later
+        // retrieved with the authWithOAuth2 call.
+        if !data.apple_user.is_empty() {
+            let name_key = format!("@redirect_name_{}", data.code);
+            if let Err(err) = parse_and_store_apple_redirect_name(&name_key, &data.apple_user) {
+                tracing::warn!(
+                    error = %err,
+                    user_ip = %real_ip,
+                    "Failed to parse and load Apple Redirect name data"
+                );
             }
+        }
+
+        // Ask for manual confirmation to minimize the risk of XSRF attack
+        // vectors. Custom clients without a connection IP are excluded for
+        // backward compatibility.
+        if !connection_ip.is_empty() && real_ip != connection_ip {
+            let key = pb_core::ids::random_string(50);
+            let encoded = serde_json::to_string(&data).unwrap_or_default();
+            broker.set_client_value(&data.state, &key, encoded);
+            return confirm_response(&data.state, &key, &real_ip, &connection_ip);
         }
     }
 
-    let encoded = serde_json::to_string(&OutData {
-        state: data.state.clone(),
-        code: data.code.clone(),
-        error: data.error.clone(),
-    })
-    .unwrap_or_default();
+    end_oauth2_client(
+        &data.state,
+        OutData {
+            state: data.state.clone(),
+            code: data.code.clone(),
+            error: data.error.clone(),
+        },
+    )
+}
 
-    let msg = realtime::Event {
-        name: realtime::OAUTH2_SUBSCRIPTION_TOPIC.to_string(),
-        data: encoded,
+pub async fn oauth2_redirect_confirm(
+    State(db): State<Db>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    req: Request,
+) -> Response {
+    let method = req.method().clone();
+    let headers = req.headers().clone();
+    let real_ip = real_ip_for(&db, &headers, connect_info.map(|c| c.0));
+
+    let Some(req_data) = parse_redirect_request(method, &headers, req).await else {
+        return failure_response();
     };
-    broker.send(&data.state, msg);
-    broker.unsubscribe(&data.state, realtime::OAUTH2_SUBSCRIPTION_TOPIC);
 
-    if !data.error.is_empty() || data.code.is_empty() {
-        return redirect_response(method, "../_/#/auth/oauth2-redirect-failure");
+    if req_data.state.is_empty() {
+        return failure_response();
     }
-    redirect_response(method, "../_/#/auth/oauth2-redirect-success")
-}
 
-fn failure_redirect(method: Method) -> axum::response::Response {
-    redirect_response(method, "../_/#/auth/oauth2-redirect-failure")
-}
-
-fn redirect_response(method: Method, location: &str) -> axum::response::Response {
-    let status = if method == Method::GET {
-        StatusCode::TEMPORARY_REDIRECT
-    } else {
-        StatusCode::SEE_OTHER
+    let broker = realtime::broker();
+    let Some((_connection_ip, _)) = broker.client_state(&req_data.state) else {
+        tracing::warn!(
+            client_id = %req_data.state,
+            "Missing or invalid OAuth2 subscription client"
+        );
+        return failure_response();
     };
-    (status, [(axum::http::header::LOCATION, location)]).into_response()
+    if !broker.has_subscription(&req_data.state, realtime::OAUTH2_SUBSCRIPTION_TOPIC) {
+        tracing::warn!(
+            client_id = %req_data.state,
+            "Missing or invalid OAuth2 subscription client"
+        );
+        return failure_response();
+    }
+
+    // Internal limiter: 3 attempts / 180s, independent of the global
+    // rate-limit settings and excluded IPs.
+    if !rate_limit::internal_allowed(
+        &format!("@pb_oauth2_confirm_{}", req_data.state),
+        3,
+        180,
+        &real_ip,
+    ) {
+        tracing::warn!(
+            client_id = %req_data.state,
+            user_ip = %real_ip,
+            "OAuth2 redirect confirm - internal rate limit reached"
+        );
+        return end_oauth2_client(
+            &req_data.state,
+            OutData {
+                state: req_data.state.clone(),
+                code: String::new(),
+                error: "Too many attempts, please try again later.".to_string(),
+            },
+        );
+    }
+
+    let client_data = if req_data.key.is_empty() {
+        // cancelled
+        OutData {
+            state: req_data.state.clone(),
+            code: String::new(),
+            error: "Cancelled authentication.".to_string(),
+        }
+    } else {
+        match broker
+            .get_client_value(&req_data.state, &req_data.key)
+            .and_then(|raw| serde_json::from_str::<RedirectData>(&raw).ok())
+        {
+            Some(data) => OutData {
+                state: data.state,
+                code: data.code,
+                error: data.error,
+            },
+            None => OutData {
+                state: req_data.state.clone(),
+                code: String::new(),
+                error: "Missing or invalid OAuth2 client data.".to_string(),
+            },
+        }
+    };
+
+    end_oauth2_client(&req_data.state, client_data)
+}
+
+fn end_oauth2_client(state: &str, data: OutData) -> Response {
+    let success = data.error.is_empty() && !data.code.is_empty();
+    let encoded = serde_json::to_string(&data).unwrap_or_default();
+    let broker = realtime::broker();
+    broker.send(
+        state,
+        realtime::Event {
+            name: realtime::OAUTH2_SUBSCRIPTION_TOPIC.to_string(),
+            data: encoded,
+        },
+    );
+    broker.unsubscribe(state, realtime::OAUTH2_SUBSCRIPTION_TOPIC);
+
+    if !success {
+        tracing::warn!(
+            client_id = %state,
+            error = %data.error,
+            "Failed OAuth2 redirect due to an error or missing code parameter"
+        );
+        return failure_response();
+    }
+
+    success_response()
+}
+
+fn failure_response() -> Response {
+    html_response(
+        StatusCode::BAD_REQUEST,
+        systemui::render_oauth2_redirect_failure(),
+    )
+}
+
+fn success_response() -> Response {
+    html_response(StatusCode::OK, systemui::render_oauth2_redirect_success())
+}
+
+fn confirm_response(state: &str, key: &str, redirect_ip: &str, connection_ip: &str) -> Response {
+    html_response(
+        StatusCode::OK,
+        systemui::render_oauth2_redirect_confirm(state, key, redirect_ip, connection_ip),
+    )
+}
+
+fn html_response(status: StatusCode, html: String) -> Response {
+    let mut response = (status, html).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    response
+}
+
+fn real_ip_for(db: &Db, headers: &HeaderMap, addr: Option<SocketAddr>) -> String {
+    let settings = db
+        .lock()
+        .ok()
+        .and_then(|conn| pb_core::settings::load(&conn).ok())
+        .unwrap_or_default();
+    rate_limit::real_ip(headers, &settings, addr)
+}
+
+fn parse_and_store_apple_redirect_name(name_key: &str, serialized: &str) -> Result<(), String> {
+    if serialized.is_empty() {
+        return Ok(());
+    }
+    if name_key.len() > 1000 {
+        return Err("nameKey is too large".to_string());
+    }
+    let parsed: AppleUser = serde_json::from_str(serialized).map_err(|e| e.to_string())?;
+    let full = format!("{} {}", parsed.name.first_name, parsed.name.last_name);
+    let truncated: String = full.chars().take(150).collect();
+    let trimmed = truncated.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let key = name_key.to_string();
+    store_set(key.clone(), trimmed);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        store_remove(&key);
+    });
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // Parsing helpers
 // ---------------------------------------------------------------------------
+
+async fn parse_redirect_request(
+    method: Method,
+    headers: &HeaderMap,
+    req: Request,
+) -> Option<RedirectData> {
+    if method == Method::GET {
+        return Some(parse_query(req.uri().query().unwrap_or("")));
+    }
+
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let (_parts, body) = req.into_parts();
+    let bytes = axum::body::to_bytes(body, 1024 * 1024)
+        .await
+        .unwrap_or_default();
+    if bytes.is_empty() {
+        Some(RedirectData::default())
+    } else {
+        parse_body(&content_type, &bytes)
+    }
+}
 
 fn parse_query(q: &str) -> RedirectData {
     let mut data = RedirectData::default();
@@ -219,6 +368,7 @@ fn parse_query(q: &str) -> RedirectData {
             "code" => data.code = val.into_owned(),
             "error" => data.error = val.into_owned(),
             "user" => data.apple_user = val.into_owned(),
+            "key" => data.key = val.into_owned(),
             _ => {}
         }
     }
@@ -253,7 +403,10 @@ fn parse_multipart(content_type: &str, bytes: &[u8]) -> Option<RedirectData> {
         let Some((headers, value)) = part.split_once("\r\n\r\n") else {
             continue;
         };
-        let value = value.trim_end_matches("\r\n").trim_end_matches("--").trim_end_matches("\r\n");
+        let value = value
+            .trim_end_matches("\r\n")
+            .trim_end_matches("--")
+            .trim_end_matches("\r\n");
         let mut name: Option<String> = None;
         for line in headers.lines() {
             if line.to_lowercase().starts_with("content-disposition") {
@@ -265,16 +418,51 @@ fn parse_multipart(content_type: &str, bytes: &[u8]) -> Option<RedirectData> {
                 }
             }
         }
-        let Some(name) = name else { continue; };
+        let Some(name) = name else { continue };
         match name.as_str() {
             "state" => data.state = value.to_string(),
             "code" => data.code = value.to_string(),
             "error" => data.error = value.to_string(),
             "user" => data.apple_user = value.to_string(),
+            "key" => data.key = value.to_string(),
             _ => {}
         }
     }
     Some(data)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
 
+    #[test]
+    fn parses_confirm_form_fields() {
+        let data = parse_body("application/x-www-form-urlencoded", b"state=abc&key=def").unwrap();
+        assert_eq!(data.state, "abc");
+        assert_eq!(data.key, "def");
+    }
+
+    #[test]
+    fn app_store_roundtrips_values() {
+        let key = format!("@test_store_{}", std::process::id());
+        store_set(key.clone(), "value".to_string());
+        assert_eq!(store_get(&key).as_deref(), Some("value"));
+        store_remove(&key);
+        assert_eq!(store_get(&key), None);
+    }
+
+    #[test]
+    fn confirm_store_roundtrips_redirect_data() {
+        let data = RedirectData {
+            state: "state".into(),
+            code: "code".into(),
+            error: String::new(),
+            apple_user: String::new(),
+            key: String::new(),
+        };
+        let encoded = serde_json::to_string(&data).unwrap();
+        let decoded: RedirectData = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.state, "state");
+        assert_eq!(decoded.code, "code");
+    }
+}

@@ -404,6 +404,7 @@ mod tests {
             (Method::GET, "/api/realtime"),
             (Method::POST, "/api/realtime"),
             (Method::GET, "/api/oauth2-redirect"),
+            (Method::POST, "/api/oauth2-redirect/confirm"),
             (Method::GET, "/api/does-not-exist"),
             (Method::GET, "/_/"),
             (Method::GET, "/"),
