@@ -3,9 +3,9 @@
 [![CI](https://github.com/HilmiZul/pb-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/HilmiZul/pb-rs/actions/workflows/ci.yml)
 [![Release](https://github.com/HilmiZul/pb-rs/actions/workflows/release.yml/badge.svg)](https://github.com/HilmiZul/pb-rs/actions/workflows/release.yml)
 
-A Rust rewrite and port of PocketBase, built as my _**first experiment**_ with Agentic AI. I built this purely for my _**personal side projects**_ because I love how simple, minimalist and lightweight PocketBase is.
+A Rust rewrite and port of PocketBase, built as my _**first experiment**_ with Agentic AI and I'm doing for a short research.
 
-I really appreciate Gani Georgiev for creating the original project and special thanks to him for his work.
+I really appreciate Gani Georgiev for creating this amazing project. Thank you.
 
 ## Upstream
 
