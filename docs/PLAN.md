@@ -6,16 +6,16 @@ oracle. No milestone is skipped, and no gate is "mostly passing".
 ## M0 — Spec extraction + harness foundation  ✅ done
 
 Deliverables:
-- `spec/routes-full.tsv` — 54 API routes with handler + middleware, extracted from the
+- `spec/routes-full.tsv` — 55 API routes with handler + middleware, extracted from the
   source tree at the binary's `vcs.revision`.
-- `spec/routes-verified.tsv` — the same table probed live (50/54 answer; the 4 remaining
+- `spec/routes-verified.tsv` — the same table probed live (51/55 answer; the 4 remaining
   404 at the resource level and are recorded as such, not as missing routes).
 - `spec/schema.sql` — exact DDL of a fresh `data.db`.
 - `spec/system/` — settings seed, system collections (fields/indexes/rules/options incl.
   all auth token secrets + durations), migration chain, field types, validation keys,
   JSVM typings.
-- `ui/` — the embedded admin UI mirrored 1:1 (97/97 files verified present for
-  v0.42.3; the v0.40.6 baseline had 94).
+- `ui/` — the embedded admin UI mirrored 1:1 (95/95 files verified present for
+  v0.43.0; v0.42.3 had 97 and the v0.40.6 baseline had 94).
 - `harness/` — `record` + `diff` with explicit normalization.
 
 **Gate (passed):** the harness records the oracle and self-diffs with 0 mismatches
@@ -286,5 +286,57 @@ options object), so no record event ever reached the app. Events now use the
 raw topic, and subscription options drive the rule check, `filter`, `fields`
 and `expand` exactly like v0.42.3.
 
-The S3 multipart check, SMTP/sendmail fixes, `Event.Extra`, `StartBannerFunc`
-and the new `update` host remain out of scope (`docs/UNKNOWNS.md`).
+The S3 multipart check, SMTP/sendmail fixes, `Event.Extra` and
+`StartBannerFunc` remained out of scope at M8 (`docs/UNKNOWNS.md`); the new
+`update` host is implemented in M9.
+
+## M9 — v0.42.3 → v0.43.0 upgrade  ✅ done
+
+Baseline moved to v0.43.0 (commit `928fa9bc`). The port's own version is now
+`0.2.0` (`PB_RS_VERSION`), while `pocketbase --version` continues to report the
+PocketBase compatibility version `0.43.0`.
+
+Ported production changes:
+
+1. **OAuth2 redirect refactor** (`apis/record_auth_with_oauth2_redirect.go`,
+   `apis/internal/systemui`). Failure/success/confirmation responses are now
+   server-rendered HTML instead of SPA redirects. When the IP that started the
+   OAuth2 flow differs from the IP that completed it, the user gets a
+   confirmation page instead of an error. The page posts to the new
+   `POST /api/oauth2-redirect/confirm`, which supports cancel, confirmation,
+   Apple display-name storage and an internal `3 requests / 180 seconds`
+   limiter keyed by `@pb_oauth2_confirm_<state>`.
+2. **Realtime client store** (`apis/realtime.go`). The v0.42.3
+   `@oauth2` subscription-IP fallback was replaced by a client-scoped store;
+   pending redirect data and its confirmation key live on the realtime client.
+   `set_subscriptions` no longer needs the request IP.
+3. **Admin UI and typings**. `ui/` regenerated from v0.43.0 `ui/dist`
+   (97 → 95 files; the standalone OAuth2 failure/success pages were removed).
+   `crates/pb-core/assets/types.d.ts` and `spec/system/jsvm-types.d.ts` were
+   replaced with the v0.43.0 fresh-install file (807,096 bytes).
+4. **Spec regeneration**. `spec/routes-full.tsv` and
+   `spec/routes-verified.tsv` now contain 55 routes (the new confirm route) and
+   `spec/raw/ui-manifest.txt` contains 95 paths. The schema, migration chain,
+   settings seed and system collections are unchanged from v0.42.3.
+5. **`update` command**. `pocketbase update [--backup=true|false]` now fetches
+   `pocketbase-rs_<version>_<os>_<arch>.zip` from `HilmiZul/pb-rs`, compares
+   `PB_RS_VERSION` with the latest release tag, safely extracts the archive,
+   replaces the executable (with a revert on failure), warns in Docker/NixOS,
+   and creates `pb_data/backups/@update_<tag>.zip` by default.
+6. **Release plumbing**. The release workflow passes the computed version as
+   `PB_RS_VERSION`; `compute-version.sh` treats the workspace version as a
+   release floor so a deliberate `0.2.0` bump is not downgraded to `0.1.4`.
+
+The v0.43.0 JOIN-alias delimiter change does not require a port change: this
+port already uses numeric alias offsets (`__pb_rel<n>`, `__pb_je<n>`) rather
+than concatenated collection/field names, so the collision the upstream change
+addresses cannot occur.
+
+The new JSVM `TimeoutContext` / `$app.withContext(ctx)` APIs and the
+`Unwrap()` builder helper remain unimplemented (documented gap). The OAuth2
+provider/auth-methods metadata gap from D19 is unchanged.
+
+**Verification:** `cargo test --workspace`; `harness/scenarios/m5-oauth2-redirect.json`
+now covers the confirm route and diffs 6/6 responses against v0.43.0; a manual
+SSE probe verified the confirmation page bytes, success/cancel SSE payloads and
+the 3/180 rate-limit boundary against both binaries.

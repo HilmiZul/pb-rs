@@ -7,9 +7,9 @@ compatibility promise.
 
 | Layer | Requirement | Verified by |
 |---|---|---|
-| L1 CLI | `serve`, `superuser {create,update,upsert,delete,otp,ips}`, `migrate`, `version` accept the same flags and produce the same exit codes | scenario: CLI matrix |
+| L1 CLI | `serve`, `superuser {create,update,upsert,delete,otp,ips}`, `migrate`, `update`, `version` accept the same flags and produce the same exit codes. `update` fetches this port's GitHub releases rather than upstream Go binaries | scenario: CLI matrix |
 | L2 On-disk | `pb_data/data.db` schema identical; `_migrations` rows identical; `_params.settings` byte-identical (incl. BLOB storage class); `_collections` identical modulo per-install secrets; installer superuser created on a fresh install | `tools/gate_m1.sh` |
-| L3 HTTP | 54 routes, same methods, same status codes, same JSON envelope `{data,message,status}` (validation leaves keep `{code,message}` inside `data`) | harness `basic` + per-domain scenarios; `tools/gate_m2.sh` for auth/settings/collections reads and collection create/delete/truncate |
+| L3 HTTP | 55 routes, same methods, same status codes, same JSON envelope `{data,message,status}` (validation leaves keep `{code,message}` inside `data`) | harness `basic` + per-domain scenarios; `tools/gate_m2.sh` for auth/settings/collections reads and collection create/delete/truncate |
 | L4 Auth | bcrypt hashes verify; JWT `HS256` with per-collection `authToken.secret`, claims `{collectionId,id,type,refreshable,exp}`; refresh, OTP, MFA, OAuth2, file tokens | cross-token test in `tools/gate_m2.sh`: a token minted by the oracle validates in the port and vice versa |
 | L5 Query | filter/sort/expand/fields syntax and semantics, including NULL and relation traversal, the filter limits (3500 bytes, 200 expressions) and sort limits (8 fields, 255 bytes/field) | `tools/filter_fuzz.py` (420 expressions), `tools/sort_fuzz.py` (165 expressions), `tools/rules_audit.py` (26 rule cases), all run by `tools/gate_m7.sh` |
 | L6 Realtime | `text/event-stream` framing, `PB_CONNECT` event, subscription payloads, options (`filter`/`fields`/`expand`), auth-rule filtering | streaming SSE probes: connect → subscribe → create/update/delete against the oracle; event names keep the raw `?options=…` suffix |
@@ -82,10 +82,10 @@ harmless. Everything not listed here is expected to match the oracle exactly.
 
 ### D1 — Historical migrations are not replayed
 
-A fresh install is created directly at the v0.42.3 schema shape; the intermediate
+A fresh install is created directly at the v0.43.0 schema shape; the intermediate
 v0.22 → v0.23 transformations (`1717233556..1717233559`) are not executed. The
 eight `_migrations` rows are still recorded, so the oracle sees a fully migrated
-database and never re-runs them. (The v0.40.6 → v0.42.3 delta added no migration:
+database and never re-runs them. (The v0.42.3 → v0.43.0 delta added no migration:
 the schema, migration chain and settings seed are unchanged.)
 
 *Why:* replaying history would add a large amount of code whose only output is the
@@ -328,3 +328,35 @@ store would change the `pb_data` layout.
 extension's type. Inline/attachment selection, `?download`, the CSP and cache
 headers match the oracle for the types it detects.
 *Status:* documented divergence.
+
+### D21 — `update` targets the pb-rs GitHub releases
+
+The oracle's `update` command fetches PocketBase Go binaries from the
+`ganigeorgiev.com` release channel. This port keeps the same command surface
+(`update [--backup=true|false]`, Docker/NixOS warning, `@update_<tag>.zip`
+backup) but fetches `pocketbase-rs_<version>_<os>_<arch>.zip` assets from the
+`HilmiZul/pb-rs` GitHub releases.
+
+The compared version is the **port** version (`PB_RS_VERSION`, currently
+`0.2.0`), while `pocketbase --version` keeps reporting the PocketBase
+compatibility version (`0.43.0`). This is necessary because the port and the
+upstream Go binary have independent release histories.
+
+*Why:* installing an upstream Go binary over the Rust executable would break
+the install.
+*Impact:* `update` can only move between pb-rs releases. It validates asset
+paths during extraction, reverts the executable if replacement or the optional
+backup fails, and supports `darwin`/`linux`/`windows` on `amd64`/`arm64`.
+*Status:* implemented; the live GitHub download path is not exercised by CI.
+
+### D22 — JSVM app-context APIs are not implemented
+
+v0.43.0 added `new TimeoutContext(sec, [parentCtx?])`, `$app.withContext(ctx)`
+and the `Unwrap()` builder helper to the JSVM typings. The port ships the
+v0.43.0 `types.d.ts` but its rquickjs hook surface does not bind these APIs.
+
+*Why:* the port has no Go `context.Context` equivalent, and its hook subset only
+exposes the documented `$app.logger` / `$app.dataDir` methods.
+*Impact:* a hook that constructs a timeout context or rebinds `$app` to a
+context fails at runtime; ordinary hooks are unaffected.
+*Status:* documented gap (M6b / `docs/UNKNOWNS.md`).

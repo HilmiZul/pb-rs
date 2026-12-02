@@ -23,8 +23,8 @@ GET /api/collections/pemetaan/records
 Method: both servers on the same machine, same dataset copied from
 `target/release/pb_data`, superuser auth, 30 warm-up requests then 300 timed
 requests over one keep-alive connection (p50 unless stated otherwise). The Go
-binary is PocketBase v0.42.3 (`~/be`); the Rust binary is
-`cargo build --release -p pb-cli`.
+binary was PocketBase v0.42.3 (`~/be`) for this historical measurement; the
+Rust binary is `cargo build --release -p pb-cli`.
 
 Reproduce with the script shape in §8.
 

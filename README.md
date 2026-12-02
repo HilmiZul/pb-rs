@@ -18,6 +18,17 @@ cargo build --release
 # binary: target/release/pocketbase
 ```
 
+## Update
+
+The binary can update itself from this repository's GitHub releases:
+
+```sh
+./pocketbase update              # creates a pb_data backup by default
+./pocketbase update --backup=false
+```
+
+`pocketbase --version` reports the PocketBase compatibility version (`0.43.0`);
+`update` compares the port's own release version instead.
 
 ## License
 

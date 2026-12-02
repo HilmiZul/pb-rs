@@ -2,7 +2,7 @@
 
 **Status:** DITUNDA — bahan pertimbangan, belum disetujui untuk dieksekusi.
 **Tanggal:** 28 November 2026
-**Proyek:** `pb-rs` — PocketBase-compatible server in Rust (baseline oracle v0.42.3)
+**Proyek:** `pb-rs` — PocketBase-compatible server in Rust (baseline oracle v0.43.0)
 **Tujuan asal:** meningkatkan performa concurrency tulis.
 
 > Dokumen ini sengaja disimpan sebagai *decision record*, bukan rencana eksekusi aktif.
