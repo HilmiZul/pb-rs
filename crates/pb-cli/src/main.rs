@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use clap::{ArgAction, Args, Parser, Subcommand};
 
+mod update;
+
 #[derive(Parser)]
 #[command(
     name = "pocketbase",
@@ -90,7 +92,11 @@ enum Command {
     },
 
     /// Automatically updates the current app executable with the latest available version
-    Update,
+    Update {
+        /// Creates a pb_data backup at the end of the update process
+        #[arg(long, default_value_t = true, action = ArgAction::Set)]
+        backup: bool,
+    },
 }
 
 #[derive(Args)]
@@ -146,7 +152,7 @@ fn main() -> Result<()> {
         Some(Command::Serve(args)) => serve(cli.global, args),
         Some(Command::Superuser { cmd }) => superuser(cli.global, cmd),
         Some(Command::Migrate { args }) => migrate(cli.global, args),
-        Some(Command::Update) => bail!("update: not implemented yet (M5)"),
+        Some(Command::Update { backup }) => update::run(&cli.global.dir, backup),
         None => {
             use clap::CommandFactory;
             Cli::command().print_help()?;
@@ -251,7 +257,7 @@ fn serve(global: Global, args: ServeArgs) -> Result<()> {
 
 /// Open (and if needed create) the data directory's databases, applying
 /// migrations and seeding. Shared by `serve` and `superuser`.
-fn bootstrap(data_dir: &Path) -> Result<pb_core::rusqlite::Connection> {
+pub(crate) fn bootstrap(data_dir: &Path) -> Result<pb_core::rusqlite::Connection> {
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("create data dir {}", data_dir.display()))?;
     // `LocalTempDirName` is deleted on every app bootstrap.

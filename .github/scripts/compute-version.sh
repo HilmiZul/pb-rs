@@ -62,14 +62,25 @@ elif [[ -n "$current_tag" ]]; then
   version="$(normalize "$tag")"
 else
   latest="$(latest_tag)"
+  workspace="$(workspace_version)"
   if [[ -z "$latest" ]]; then
-    version="$(workspace_version)"
-    version="${version:-0.1.0}"
+    version="${workspace:-0.1.0}"
   else
     base="$(normalize "$latest")"
     IFS='.' read -r major minor patch _rest <<< "$base"
     patch="${patch%%[-+]*}"
-    version="${major}.${minor}.$((patch + 1))"
+    bumped="${major}.${minor}.$((patch + 1))"
+
+    # The workspace version is the port's own release floor. This lets a
+    # deliberate minor/major bump in Cargo.toml win over the automatic patch
+    # bump (e.g. workspace 0.2.0 after the last release v0.1.3).
+    if [[ -n "$workspace" ]] && \
+       [[ "$workspace" != "$bumped" ]] && \
+       [[ "$(printf '%s\n%s\n' "$workspace" "$bumped" | sort -V | tail -n1)" == "$workspace" ]]; then
+      version="$workspace"
+    else
+      version="$bumped"
+    fi
   fi
   tag="v${version}"
 fi

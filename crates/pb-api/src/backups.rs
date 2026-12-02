@@ -369,6 +369,32 @@ fn create_zip(
     Ok(())
 }
 
+/// Creates a backup archive directly, without going through the HTTP API.
+///
+/// Used by the CLI `update` command for `@update_<tag>.zip`. The name is
+/// restricted to a single path component so a tag cannot escape `pb_data`.
+pub fn create_backup_at(
+    data: &FsPath,
+    conn: &rusqlite::Connection,
+    aux: Option<&rusqlite::Connection>,
+    name: &str,
+) -> Result<PathBuf, String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+    {
+        return Err(format!("invalid backup name: {name}"));
+    }
+
+    let dir = data.join(BACKUPS_DIR);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dest = dir.join(name);
+    create_zip(data, &dest, conn, aux)?;
+    Ok(dest)
+}
+
 pub async fn create(
     State(db): State<Db>,
     headers: HeaderMap,

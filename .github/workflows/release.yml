@@ -139,6 +139,8 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build release binary
+        env:
+          PB_RS_VERSION: ${{ needs.prepare.outputs.version }}
         run: cargo build --release --locked -p pb-cli --target ${{ matrix.target }}
 
       - name: Download changelog

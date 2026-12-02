@@ -1708,10 +1708,13 @@ dependencies = [
  "pb-core",
  "pb-js",
  "rusqlite",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "ureq 3.5.0",
+ "zip",
 ]
 
 [[package]]
