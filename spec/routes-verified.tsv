@@ -43,8 +43,9 @@ DELETE	/api/logs	/api/logs	401	yes	logsTruncate
 GET	/api/logs	/api/logs	401	yes	logsList
 GET	/api/logs/stats	/api/logs/stats	401	yes	logsStats
 GET	/api/logs/{id}	/api/logs/nonexistentid123	401	yes	logsView
-GET	/api/oauth2-redirect	/api/oauth2-redirect	200	yes	oauth2SubscriptionRedirect
-POST	/api/oauth2-redirect	/api/oauth2-redirect	200	yes	oauth2SubscriptionRedirect
+GET	/api/oauth2-redirect	/api/oauth2-redirect	400	yes	oauth2RedirectHandler
+POST	/api/oauth2-redirect	/api/oauth2-redirect	400	yes	oauth2RedirectHandler
+POST	/api/oauth2-redirect/confirm	/api/oauth2-redirect/confirm	400	yes	oauth2RedirectConfirmHandler
 GET	/api/realtime	/api/realtime	200	yes	realtimeConnect
 POST	/api/realtime	/api/realtime	400	yes	realtimeSetSubscriptions
 GET	/api/settings	/api/settings	401	yes	settingsList

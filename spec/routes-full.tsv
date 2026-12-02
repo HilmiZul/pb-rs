@@ -43,8 +43,9 @@ DELETE	/api/logs	logsTruncate		bindLogsApi	logs.go
 GET	/api/logs	logsList		bindLogsApi	logs.go
 GET	/api/logs/stats	logsStats		bindLogsApi	logs.go
 GET	/api/logs/{id}	logsView		bindLogsApi	logs.go
-GET	/api/oauth2-redirect	oauth2SubscriptionRedirect		bindRecordAuthApi	record_auth.go
-POST	/api/oauth2-redirect	oauth2SubscriptionRedirect		bindRecordAuthApi	record_auth.go
+GET	/api/oauth2-redirect	oauth2RedirectHandler		bindRecordAuthApi	record_auth.go
+POST	/api/oauth2-redirect	oauth2RedirectHandler		bindRecordAuthApi	record_auth.go
+POST	/api/oauth2-redirect/confirm	oauth2RedirectConfirmHandler		bindRecordAuthApi	record_auth.go
 GET	/api/realtime	realtimeConnect	Bind(SkipSuccessActivityLog())	bindRealtimeApi	realtime.go
 POST	/api/realtime	realtimeSetSubscriptions		bindRealtimeApi	realtime.go
 GET	/api/settings	settingsList	Bind(RequireSuperuserAuth()	bindSettingsApi	settings.go
