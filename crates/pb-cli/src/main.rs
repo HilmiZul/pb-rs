@@ -1,9 +1,9 @@
 //! PocketBase-compatible CLI.
 //!
 //! Flag names, defaults and subcommand names mirror the cobra definitions of the
-//! reference binary (v0.42.3). `serve` and `--version` are functional in M1;
-//! `superuser`, `migrate` and `update` are declared so scripts fail loudly
-//! instead of hitting an unknown-command path.
+//! reference binary (v0.43.0). `serve`, `superuser`, `migrate`, `update` and
+//! `--version` are implemented; unimplemented flags still fail loudly instead
+//! of hitting an unknown-command path.
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +13,7 @@ use clap::{ArgAction, Args, Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "pocketbase",
-    version = "version 0.42.3",
+    version = "version 0.43.0",
     about = "pocketbase CLI",
     disable_help_subcommand = true
 )]
@@ -456,11 +456,20 @@ fn init_tracing(global: &Global) {
 
 fn write_types_dts(data_dir: &Path) -> Result<()> {
     let path = data_dir.join(pb_core::TYPES_DTS);
-    if path.exists() {
-        return Ok(());
+    let content = pb_core::TYPES_DTS_CONTENT.as_bytes();
+
+    // Mirror `refreshTypesFile`: the first line is a generation timestamp. If
+    // it matches the embedded file there is nothing to update; otherwise the
+    // existing typings are stale and must be replaced.
+    if let Ok(existing) = std::fs::read(&path) {
+        if existing.len() >= 13 && content.len() >= 13 && existing[..13] == content[..13] {
+            return Ok(());
+        }
     }
-    std::fs::write(&path, pb_core::TYPES_DTS_CONTENT)
-        .with_context(|| format!("write {}", path.display()))?;
+
+    std::fs::create_dir_all(data_dir)
+        .with_context(|| format!("create data dir {}", data_dir.display()))?;
+    std::fs::write(&path, content).with_context(|| format!("write {}", path.display()))?;
     Ok(())
 }
 
