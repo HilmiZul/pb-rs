@@ -130,6 +130,7 @@ fn update_from_asset(
     let old_exec = std::env::current_exe().context("locate the current executable")?;
     let renamed_old_exec = with_old_suffix(&old_exec);
     let new_exec = find_extracted_executable(&extract_dir)?;
+    ensure_executable(&new_exec, &old_exec)?;
 
     // Rename the current executable first so the new one can take its place.
     fs::rename(&old_exec, &renamed_old_exec).with_context(|| {
@@ -255,12 +256,16 @@ fn http_get(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
 // ---------------------------------------------------------------------------
 
 /// Returns the asset filename suffix for a Rust `(os, arch)` pair.
+///
+/// `std::env::consts::OS` reports `"macos"` for macOS builds, while the release
+/// archives (and GitHub's runner names) use `"darwin"`. Both spellings must map
+/// to the same asset, otherwise `update` fails with "unsupported platform".
 fn archive_suffix(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("linux", "x86_64" | "amd64") => Some("_linux_amd64.zip"),
         ("linux", "aarch64" | "arm64") => Some("_linux_arm64.zip"),
-        ("darwin", "x86_64" | "amd64") => Some("_darwin_amd64.zip"),
-        ("darwin", "aarch64" | "arm64") => Some("_darwin_arm64.zip"),
+        ("macos" | "darwin", "x86_64" | "amd64") => Some("_darwin_amd64.zip"),
+        ("macos" | "darwin", "aarch64" | "arm64") => Some("_darwin_arm64.zip"),
         ("windows", "x86_64" | "amd64") => Some("_windows_amd64.zip"),
         ("windows", "aarch64" | "arm64") => Some("_windows_arm64.zip"),
         _ => None,
@@ -302,8 +307,45 @@ fn extract_zip(zip_path: &Path, dest: &Path) -> Result<()> {
             .with_context(|| format!("create {}", out_path.display()))?;
         io::copy(&mut entry, &mut out_file)
             .with_context(|| format!("extract {}", out_path.display()))?;
+        drop(out_file);
+
+        // `File::create` uses 0644 regardless of the archive metadata, which
+        // would leave the freshly extracted `pocketbase` binary non-executable
+        // after a self-update. Restore the mode stored in the zip entry.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let mode = entry.unix_mode().unwrap_or(0o644) & 0o777;
+            fs::set_permissions(&out_path, fs::Permissions::from_mode(mode))
+                .with_context(|| format!("set permissions on {}", out_path.display()))?;
+        }
     }
 
+    Ok(())
+}
+
+/// Makes the replacement executable runnable, preserving the current mode when
+/// it already has execute bits (and falling back to 0755 otherwise).
+#[cfg(unix)]
+fn ensure_executable(path: &Path, old_exec: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let old_mode = fs::metadata(old_exec)
+        .map(|meta| meta.permissions().mode() & 0o777)
+        .unwrap_or(0o755);
+    let mode = if old_mode & 0o111 == 0 {
+        0o755
+    } else {
+        old_mode
+    };
+
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .with_context(|| format!("set permissions on {}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn ensure_executable(_path: &Path, _old_exec: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -463,6 +505,14 @@ mod tests {
     #[test]
     fn archive_suffix_supports_the_release_matrix() {
         assert_eq!(
+            archive_suffix("macos", "aarch64"),
+            Some("_darwin_arm64.zip")
+        );
+        assert_eq!(
+            archive_suffix("macos", "x86_64"),
+            Some("_darwin_amd64.zip")
+        );
+        assert_eq!(
             archive_suffix("darwin", "aarch64"),
             Some("_darwin_arm64.zip")
         );
@@ -481,6 +531,18 @@ mod tests {
             Some("_windows_amd64.zip")
         );
         assert_eq!(archive_suffix("freebsd", "x86_64"), None);
+    }
+
+    #[test]
+    fn archive_suffix_accepts_the_current_platform() {
+        // Regression guard for the 0.2.0 release: on macOS the compile-time OS
+        // is "macos", which previously returned None.
+        assert!(
+            archive_suffix(std::env::consts::OS, std::env::consts::ARCH).is_some(),
+            "no release asset for {}/{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
     }
 
     #[test]
@@ -526,7 +588,10 @@ mod tests {
         let zip_path = dir.join("release.zip");
         let mut writer = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
         writer
-            .start_file("pocketbase", zip::write::SimpleFileOptions::default())
+            .start_file(
+                "pocketbase",
+                zip::write::SimpleFileOptions::default().unix_permissions(0o755),
+            )
             .unwrap();
         writer.write_all(b"binary").unwrap();
         writer.finish().unwrap();
@@ -534,6 +599,16 @@ mod tests {
         let out = dir.join("out");
         extract_zip(&zip_path, &out).unwrap();
         assert_eq!(fs::read(out.join("pocketbase")).unwrap(), b"binary");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(out.join("pocketbase"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o755, "extracted binary lost its execute bits");
+        }
 
         let unsafe_zip = dir.join("unsafe.zip");
         let mut writer = zip::ZipWriter::new(fs::File::create(&unsafe_zip).unwrap());
