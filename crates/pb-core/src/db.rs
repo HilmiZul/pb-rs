@@ -32,6 +32,17 @@ pub fn open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Stable cache identity for a connection.
+///
+/// `sqlite3_db_filename` returns `NULL` **or an empty string** for in-memory
+/// and temporary databases. Treating the empty string as a real key makes
+/// every in-memory connection share the same cache entry, so it must map to
+/// `None` (not cacheable).
+pub fn cache_identity(conn: &Connection) -> Option<&str> {
+    conn.path()
+        .filter(|path| !path.is_empty() && *path != ":memory:")
+}
+
 /// SQLite math functions used by PocketBase's `geoDistance` filter helper.
 ///
 /// The oracle's driver is compiled with `SQLITE_ENABLE_MATH_FUNCTIONS`; the
@@ -184,4 +195,29 @@ pub fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
 pub fn optimize(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA optimize;")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_identity_ignores_in_memory_databases() {
+        let conn = Connection::open_in_memory().unwrap();
+        assert_eq!(cache_identity(&conn), None);
+    }
+
+    #[test]
+    fn cache_identity_uses_the_file_path() {
+        let dir =
+            std::env::temp_dir().join(format!("pb-rs-db-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let conn = open(&dir.join("data.db")).unwrap();
+        assert!(cache_identity(&conn).is_some_and(|path| path.ends_with("data.db")));
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

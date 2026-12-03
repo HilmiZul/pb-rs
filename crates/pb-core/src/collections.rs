@@ -101,7 +101,7 @@ pub fn cache_generation() -> u64 {
 /// Stable per-database key.  `None` for in-memory databases, where a path is
 /// not available and caching by pointer would be unsafe.
 fn registry_key(conn: &Connection) -> Option<String> {
-    conn.path().map(str::to_string)
+    crate::db::cache_identity(conn).map(str::to_string)
 }
 
 fn load_registry(conn: &Connection) -> Result<Arc<CollectionRegistry>> {
@@ -442,5 +442,35 @@ mod tests {
         let json = mfas.to_api_json();
         assert!(json["createRule"].is_null());
         assert!(json["listRule"].is_string());
+    }
+
+    #[test]
+    fn in_memory_connections_do_not_share_the_registry() {
+        let first = fresh();
+        let second = fresh();
+
+        // Prime the cache for the first connection, then mutate only the second.
+        assert_eq!(Collection::load_all_shared(&first).unwrap().len(), 6);
+        second
+            .execute(
+                "INSERT INTO _collections
+                    (id, system, type, name, fields, indexes,
+                     listRule, viewRule, createRule, updateRule, deleteRule, options,
+                     created, updated)
+                 VALUES ('only_second', 0, 'base', 'only_second',
+                         '[]', '[]', NULL, NULL, NULL, NULL, NULL, '{}',
+                         '2024-01-01 00:00:00.000Z', '2024-01-01 00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+
+        let second_all = Collection::load_all_shared(&second).unwrap();
+        assert_eq!(second_all.len(), 7);
+        assert!(second_all.iter().any(|c| c.name == "only_second"));
+
+        // The first connection must not observe the second connection's row.
+        let first_all = Collection::load_all_shared(&first).unwrap();
+        assert_eq!(first_all.len(), 6);
+        assert!(!first_all.iter().any(|c| c.name == "only_second"));
     }
 }

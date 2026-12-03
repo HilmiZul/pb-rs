@@ -1904,7 +1904,7 @@ fn filter_context(
     include_hidden: bool,
 ) -> std::sync::Arc<FilterContext> {
     // In-memory databases have no stable identity, so they are never cached.
-    let Some(db_key) = conn.path().map(str::to_string) else {
+    let Some(db_key) = pb_core::db::cache_identity(conn).map(str::to_string) else {
         return std::sync::Arc::new(build_filter_context(conn, collection, include_hidden));
     };
 
