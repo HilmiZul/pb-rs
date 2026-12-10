@@ -1,0 +1,152 @@
+{
+  "name": "m3k-expand-hidden",
+  "requests": [
+    {
+      "name": "login",
+      "method": "POST",
+      "path": "/api/collections/_superusers/auth-with-password",
+      "body": "{\"identity\": \"admin@example.com\", \"password\": \"pass12345678\"}",
+      "save": {
+        "token": "token"
+      }
+    },
+    {
+      "name": "create-hsecret",
+      "method": "POST",
+      "path": "/api/collections",
+      "headers": {
+        "authorization": "{{token}}"
+      },
+      "body": "{\"type\": \"base\", \"name\": \"hsecret\", \"listRule\": \"\", \"viewRule\": \"\", \"fields\": [{\"name\": \"title\", \"type\": \"text\"}]}",
+      "save": {
+        "hsecretId": "id"
+      }
+    },
+    {
+      "name": "create-hpublic",
+      "method": "POST",
+      "path": "/api/collections",
+      "headers": {
+        "authorization": "{{token}}"
+      },
+      "body": "{\"type\": \"base\", \"name\": \"hpublic\", \"listRule\": \"\", \"viewRule\": \"\", \"fields\": [{\"name\": \"title\", \"type\": \"text\"}, {\"name\": \"relVisible\", \"type\": \"relation\", \"collectionId\": \"{{hsecretId}}\", \"maxSelect\": 1}, {\"name\": \"relHidden\", \"type\": \"relation\", \"collectionId\": \"{{hsecretId}}\", \"maxSelect\": 1, \"hidden\": true}]}",
+      "save": {
+        "hpublicId": "id"
+      }
+    },
+    {
+      "name": "create-hpublic2",
+      "method": "POST",
+      "path": "/api/collections",
+      "headers": {
+        "authorization": "{{token}}"
+      },
+      "body": "{\"type\": \"base\", \"name\": \"hpublic2\", \"listRule\": \"\", \"viewRule\": \"\", \"fields\": [{\"name\": \"title\", \"type\": \"text\"}, {\"name\": \"rel\", \"type\": \"relation\", \"collectionId\": \"{{hpublicId}}\", \"maxSelect\": 1}]}",
+      "save": {
+        "hpublic2Id": "id"
+      }
+    },
+    {
+      "name": "create-hsecret-record",
+      "method": "POST",
+      "path": "/api/collections/hsecret/records",
+      "headers": {
+        "authorization": "{{token}}"
+      },
+      "body": "{\"title\": \"secret\"}",
+      "save": {
+        "hsecretRecordId": "id"
+      }
+    },
+    {
+      "name": "create-hpublic-record",
+      "method": "POST",
+      "path": "/api/collections/hpublic/records",
+      "headers": {
+        "authorization": "{{token}}"
+      },
+      "body": "{\"title\": \"public\", \"relVisible\": \"{{hsecretRecordId}}\", \"relHidden\": \"{{hsecretRecordId}}\"}",
+      "save": {
+        "hpublicRecordId": "id"
+      }
+    },
+    {
+      "name": "create-hpublic2-record",
+      "method": "POST",
+      "path": "/api/collections/hpublic2/records",
+      "headers": {
+        "authorization": "{{token}}"
+      },
+      "body": "{\"title\": \"outer\", \"rel\": \"{{hpublicRecordId}}\"}",
+      "save": {
+        "hpublic2RecordId": "id"
+      }
+    },
+    {
+      "name": "guest-expand-hidden",
+      "method": "GET",
+      "path": "/api/collections/hpublic/records",
+      "query": {
+        "sort": "title",
+        "expand": "relHidden"
+      }
+    },
+    {
+      "name": "guest-expand-visible",
+      "method": "GET",
+      "path": "/api/collections/hpublic/records",
+      "query": {
+        "sort": "title",
+        "expand": "relVisible"
+      }
+    },
+    {
+      "name": "guest-expand-mixed",
+      "method": "GET",
+      "path": "/api/collections/hpublic/records",
+      "query": {
+        "sort": "title",
+        "expand": "relVisible,relHidden"
+      }
+    },
+    {
+      "name": "superuser-expand-hidden",
+      "method": "GET",
+      "path": "/api/collections/hpublic/records",
+      "headers": {
+        "authorization": "{{token}}"
+      },
+      "query": {
+        "sort": "title",
+        "expand": "relHidden"
+      }
+    },
+    {
+      "name": "guest-expand-nested-hidden",
+      "method": "GET",
+      "path": "/api/collections/hpublic2/records",
+      "query": {
+        "sort": "title",
+        "expand": "rel.relHidden"
+      }
+    },
+    {
+      "name": "guest-expand-nested-visible",
+      "method": "GET",
+      "path": "/api/collections/hpublic2/records",
+      "query": {
+        "sort": "title",
+        "expand": "rel.relVisible"
+      }
+    },
+    {
+      "name": "guest-expand-nested-mixed",
+      "method": "GET",
+      "path": "/api/collections/hpublic2/records",
+      "query": {
+        "sort": "title",
+        "expand": "rel.relVisible,rel.relHidden"
+      }
+    }
+  ]
+}

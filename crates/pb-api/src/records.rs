@@ -2831,7 +2831,7 @@ fn expand_record(
     tree: &std::collections::BTreeMap<String, Vec<String>>,
     request: &RequestInfo,
 ) {
-    expand_records(conn, collection, std::slice::from_mut(record), tree, request);
+    let _ = expand_records(conn, collection, std::slice::from_mut(record), tree, request);
 }
 
 /// Expand a whole page of records.
@@ -2840,19 +2840,27 @@ fn expand_record(
 /// lookup and one `FindRecordsByIds` query per expand expression.  Doing the
 /// same here keeps the cost O(#expand paths) instead of
 /// O(#records × #relations) and lets the cached filter context be reused.
+/// Returns `true` when at least one expand path was successfully applied.
+///
+/// The oracle processes each `expand` expression independently and a failed
+/// path (unknown/hidden relation, missing collection, failed nested expand) is
+/// simply not applied. `expand` is only present on a record if at least one
+/// path succeeded; a successful path with no relation values still yields an
+/// empty `expand` object.
 fn expand_records(
     conn: &rusqlite::Connection,
     collection: &Collection,
     records: &mut [Value],
     tree: &std::collections::BTreeMap<String, Vec<String>>,
     request: &RequestInfo,
-) {
+) -> bool {
     if records.is_empty() {
-        return;
+        return false;
     }
 
     let mut expand_maps: Vec<Map<String, Value>> =
         (0..records.len()).map(|_| Map::new()).collect();
+    let mut expanded_any = false;
 
     for (field_name, nested) in tree {
         let rel_field = collection
@@ -2867,6 +2875,11 @@ fn expand_records(
         let Some(rel_field) = rel_field else {
             continue;
         };
+        // Since v0.43.1 the oracle's expandFetch rejects hidden relation
+        // fields for non-superusers, aborting the whole expand path.
+        if pb_core::fields::field_bool(&rel_field, "hidden") && !request.is_superuser() {
+            continue;
+        }
         let coll_id = pb_core::fields::field_str(&rel_field, "collectionId").to_string();
         let Ok(Some(rel_collection)) = Collection::find_shared(conn, &coll_id) else {
             continue;
@@ -2893,6 +2906,9 @@ fn expand_records(
         }
 
         if fetch_ids.is_empty() {
+            // The path itself is valid, so the oracle still initializes
+            // `expand` for the records even when no relation is set.
+            expanded_any = true;
             continue;
         }
 
@@ -2928,10 +2944,17 @@ fn expand_records(
             }
         }
 
-        if !child_tree.is_empty() {
-            expand_records(conn, &rel_collection, &mut children, &child_tree, request);
+        // A failed nested expand aborts the whole path in the oracle, so the
+        // parent relation must not be attached either. An empty child set is
+        // a no-op success.
+        if !child_tree.is_empty()
+            && !children.is_empty()
+            && !expand_records(conn, &rel_collection, &mut children, &child_tree, request)
+        {
+            continue;
         }
 
+        expanded_any = true;
         for (index, child_slots) in slots.into_iter().enumerate() {
             if child_slots.is_empty() {
                 continue;
@@ -2949,13 +2972,17 @@ fn expand_records(
         }
     }
 
-    // The oracle always includes `expand` (even as `{}`) when expansion was
-    // requested for the record, appended after the record's own keys.
-    for (rec, expand_obj) in records.iter_mut().zip(expand_maps) {
-        if let Some(obj) = rec.as_object_mut() {
-            obj.insert("expand".into(), Value::Object(expand_obj));
+    // `expand` is appended after the record's own keys only when at least one
+    // expand path succeeded (an empty object is still emitted in that case).
+    if expanded_any {
+        for (rec, expand_obj) in records.iter_mut().zip(expand_maps) {
+            if let Some(obj) = rec.as_object_mut() {
+                obj.insert("expand".into(), Value::Object(expand_obj));
+            }
         }
     }
+
+    expanded_any
 }
 
 /// `fields` projection (`picker.Pick`): keep exactly the requested keys.
