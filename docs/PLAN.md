@@ -340,3 +340,49 @@ provider/auth-methods metadata gap from D19 is unchanged.
 now covers the confirm route and diffs 6/6 responses against v0.43.0; a manual
 SSE probe verified the confirmation page bytes, success/cancel SSE payloads and
 the 3/180 rate-limit boundary against both binaries.
+
+## M10 — v0.43.0 → v0.43.1 upgrade  ✅ done
+
+Baseline moved to v0.43.1 (commit `8e44a213`, fetched from the new
+`ganigeorgiev.com/git/pocketbase/pocketbase` host; the GitHub mirror stopped at
+v0.40.6). The port's own version is now `0.2.1`, while
+`pocketbase --version` reports the PocketBase compatibility version `0.43.1`.
+
+Ported production changes:
+
+1. **Hidden relation expand restriction** (`apis/record_helpers.go`,
+   `core/record_query_expand.go`). Since v0.43.1 the oracle's `expandFetch`
+   aborts an expand path when the relation field is `hidden` and the request is
+   not from a superuser. The port now mirrors that in
+   `crates/pb-api/src/records.rs::expand_records`: hidden paths are skipped,
+   nested failures abort the whole parent path, and the `expand` key is only
+   emitted when at least one path succeeded. A successful path with no relation
+   values still emits `expand: {}`, matching the oracle. This also fixed the
+   pre-existing `expand=<unknown field>` divergence (the port used to emit
+   `expand: {}`, the oracle omits the key).
+2. **Admin UI**. `ui/` regenerated from v0.43.1 `ui/dist`: only
+   `index.html` and five hashed chunks changed (the logs “Load more” overlap and
+   chart axis width fixes, plus the rehashed confirm/installer pages). The UI
+   tree is still 95 files and `spec/raw/ui-manifest.txt` was regenerated.
+3. **No schema/output delta**. Fresh v0.43.0 and v0.43.1 installs produce an
+   identical schema, migration chain, settings seed, system collections and
+   `types.d.ts` (807,096 bytes), so `crates/pb-core/assets` and the migration
+   seeds need no changes. Route tables are unchanged.
+4. **Dependency bumps**. Upstream bumped `modernc.org/sqlite` and
+   `golang.org/x/*`; these are Go-only and have no Rust counterpart in this
+   port.
+
+The v0.43.1 change to back-relation (`_via_`) hidden inheritance does not affect
+the port because indirect/back-relation expand remains unimplemented (a
+pre-existing gap, tracked in `docs/UNKNOWNS.md`). Direct and nested direct
+relation expands are covered by the new `m3k-expand-hidden` scenario.
+
+**Verification:** `cargo test --workspace --locked`; `tools/gate_m1.sh`,
+`tools/gate_m2.sh`, `tools/gate_m3.sh`, `tools/gate_m6.sh` and
+`tools/gate_m7.sh` against the v0.43.1 oracle; `m3k-expand-hidden` diffs
+14/14 responses (guest/superuser direct, mixed and nested hidden expands); the
+admin UI mirror was byte-compared against the v0.43.1 oracle. The `update`
+subcommand was exercised end-to-end on darwin/arm64: a temporary `0.1.4` build
+downloaded pb-rs `v0.2.0`, replaced the executable with executable permissions
+intact, created the `@update_v0.2.0.zip` backup, and reported “already latest”
+on the next run.

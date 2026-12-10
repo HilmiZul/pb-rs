@@ -82,11 +82,11 @@ harmless. Everything not listed here is expected to match the oracle exactly.
 
 ### D1 — Historical migrations are not replayed
 
-A fresh install is created directly at the v0.43.0 schema shape; the intermediate
+A fresh install is created directly at the v0.43.1 schema shape; the intermediate
 v0.22 → v0.23 transformations (`1717233556..1717233559`) are not executed. The
 eight `_migrations` rows are still recorded, so the oracle sees a fully migrated
-database and never re-runs them. (The v0.42.3 → v0.43.0 delta added no migration:
-the schema, migration chain and settings seed are unchanged.)
+database and never re-runs them. (The v0.43.0 → v0.43.1 delta added no migration:
+the schema, migration chain, collections and settings seed are unchanged.)
 
 *Why:* replaying history would add a large amount of code whose only output is the
 final schema, which is already reproduced verbatim from the oracle.
@@ -338,8 +338,8 @@ backup) but fetches `pocketbase-rs_<version>_<os>_<arch>.zip` assets from the
 `HilmiZul/pb-rs` GitHub releases.
 
 The compared version is the **port** version (`PB_RS_VERSION`, currently
-`0.2.0`), while `pocketbase --version` keeps reporting the PocketBase
-compatibility version (`0.43.0`). This is necessary because the port and the
+`0.2.1`), while `pocketbase --version` keeps reporting the PocketBase
+compatibility version (`0.43.1`). This is necessary because the port and the
 upstream Go binary have independent release histories.
 
 *Why:* installing an upstream Go binary over the Rust executable would break
@@ -353,7 +353,8 @@ backup fails, and supports `darwin`/`linux`/`windows` on `amd64`/`arm64`.
 
 v0.43.0 added `new TimeoutContext(sec, [parentCtx?])`, `$app.withContext(ctx)`
 and the `Unwrap()` builder helper to the JSVM typings. The port ships the
-v0.43.0 `types.d.ts` but its rquickjs hook surface does not bind these APIs.
+v0.43.1 `types.d.ts` (unchanged since v0.43.0) but its rquickjs hook surface
+does not bind these APIs.
 
 *Why:* the port has no Go `context.Context` equivalent, and its hook subset only
 exposes the documented `$app.logger` / `$app.dataDir` methods.

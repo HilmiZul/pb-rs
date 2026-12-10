@@ -27,7 +27,7 @@ The binary can update itself from this repository's GitHub releases:
 ./pocketbase update --backup=false
 ```
 
-`pocketbase --version` reports the PocketBase compatibility version (`0.43.0`);
+`pocketbase --version` reports the PocketBase compatibility version (`0.43.1`);
 `update` compares the port's own release version instead.
 
 ## License

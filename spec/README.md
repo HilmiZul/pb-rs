@@ -1,7 +1,7 @@
 # spec/
 
 Machine-readable facts recovered from the oracle binary
-(`ece57681…4b60`, v0.43.0, commit `928fa9bc…`). Regenerate with the scripts in
+(`ece57681…4b60`, v0.43.1, commit `8e44a213…`). Regenerate with the scripts in
 `tools/`; do not hand-edit.
 
 | File | Contents | Producer |
@@ -22,12 +22,14 @@ Machine-readable facts recovered from the oracle binary
 - Route paths use the router's `{param}` / `{path...}` syntax, not OpenAPI braces.
 - `ui/` is the mirror of these 95 files fetched from the running oracle; every
   manifest entry is verified present. The v0.43.0 UI dropped the standalone
-  OAuth2 redirect failure/success pages (the server now renders them).
-- `routes-full.tsv` gained `POST /api/oauth2-redirect/confirm` in v0.43.0.
-  `schema.sql`, `system/settings.json`, `system/collections.json` and
-  `system/migrations.txt` are unchanged from v0.42.3; they were re-verified
-  against v0.43.0.
+  OAuth2 redirect failure/success pages (the server now renders them). v0.43.1
+  changed only the logs bundle and its hashed chunks: `index` plus the four
+  `pageConfirm*`/`pageInstaller` chunks were renamed.
+- `routes-full.tsv` gained `POST /api/oauth2-redirect/confirm` in v0.43.0 and
+  is unchanged in v0.43.1. `schema.sql`, `system/settings.json`,
+  `system/collections.json` and `system/migrations.txt` are unchanged from
+  v0.42.3; they were re-verified against v0.43.1.
 - `system/jsvm-types.d.ts` was regenerated from the v0.43.0 fresh install
-  (807,096 bytes).
+  (807,096 bytes) and is byte-identical in v0.43.1.
 - Token secrets in `system/collections.json` are the **defaults generated for a fresh
   install**, not secrets of any deployed instance.
