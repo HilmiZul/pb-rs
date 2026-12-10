@@ -1,7 +1,7 @@
 //! PocketBase-compatible CLI.
 //!
 //! Flag names, defaults and subcommand names mirror the cobra definitions of the
-//! reference binary (v0.43.0). `serve`, `superuser`, `migrate`, `update` and
+//! reference binary (v0.43.1). `serve`, `superuser`, `migrate`, `update` and
 //! `--version` are implemented; unimplemented flags still fail loudly instead
 //! of hitting an unknown-command path.
 
@@ -15,7 +15,7 @@ mod update;
 #[derive(Parser)]
 #[command(
     name = "pocketbase",
-    version = "version 0.43.0",
+    version = "version 0.43.1",
     about = "pocketbase CLI",
     disable_help_subcommand = true
 )]

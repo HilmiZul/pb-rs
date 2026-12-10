@@ -1673,7 +1673,7 @@ checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
 
 [[package]]
 name = "pb-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1699,7 +1699,7 @@ dependencies = [
 
 [[package]]
 name = "pb-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1719,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "pb-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "bcrypt",
@@ -1734,7 +1734,7 @@ dependencies = [
 
 [[package]]
 name = "pb-js"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "md-5",

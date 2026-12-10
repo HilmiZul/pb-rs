@@ -1,7 +1,7 @@
 //! Static API payloads that the oracle serves verbatim.
 //!
 //! Both files were recorded from the reference binary
-//! (v0.43.0, commit 928fa9bc):
+//! (v0.43.1, commit 8e44a213):
 //!
 //! * `collection_scaffolds.json` — `GET /api/collections/meta/scaffolds`
 //! * `oauth2_providers.json` — `GET /api/collections/meta/oauth2-providers`

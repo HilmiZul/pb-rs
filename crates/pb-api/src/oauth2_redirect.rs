@@ -1,6 +1,6 @@
 //! `GET/POST /api/oauth2-redirect` and `POST /api/oauth2-redirect/confirm`.
 //!
-//! Mirrors `.upstream/apis/record_auth_with_oauth2_redirect.go` (v0.43.0):
+//! Mirrors `.upstream/apis/record_auth_with_oauth2_redirect.go` (v0.43.1):
 //! validates the realtime client identified by `state`, pushes the redirect
 //! payload over the `@oauth2` subscription, and renders the server-side
 //! success/failure/confirmation pages.
