@@ -2062,26 +2062,23 @@ fn regenerate_view_fields(conn: &Connection, c: &mut Collection) {
     };
 }
 
-/// `onCollectionSaveExecute` + `SyncRecordTableSchema` for a new collection.
-pub fn save(conn: &mut Connection, draft: &mut Draft, all: &[Collection]) -> Result<(), SaveError> {
+/// `onCollectionSave`: normalize a new collection before it is persisted.
+fn prepare_save(conn: &Connection, draft: &mut Draft, all: &[Collection]) {
     normalize(draft, all);
     regenerate_view_fields(conn, &mut draft.collection);
+}
 
-    let errors = validate(conn, &draft.collection, all);
-    if !errors.is_empty() {
-        return Err(SaveError::Validation(errors));
-    }
-
-    let tx = conn.transaction().map_err(|e| SaveError::Raw(e.to_string()))?;
-
+/// `onCollectionSaveExecute` + `SyncRecordTableSchema` for a new collection
+/// inside an already open transaction.
+fn execute_save(tx: &Connection, draft: &mut Draft) -> Result<(), SaveError> {
     if draft.collection.is_view() {
         // `onCollectionSaveExecute`: regenerate fields, normalize the id
         // column and (re)create the persistent SQL view.
         let query = view_query(&draft.collection).to_string();
-        let fields = view::create_view_fields(&tx, &query).map_err(SaveError::Raw)?;
-        let query = view::normalize_view_query_id(&tx, &query)
+        let fields = view::create_view_fields(tx, &query).map_err(SaveError::Raw)?;
+        let query = view::normalize_view_query_id(tx, &query)
             .map_err(|err| SaveError::Raw(format!("failed to normalize view query id: {err}")))?;
-        view::save_view(&tx, &draft.collection.name, &query).map_err(SaveError::Raw)?;
+        view::save_view(tx, &draft.collection.name, &query).map_err(SaveError::Raw)?;
         draft.collection.fields = fields.to_json();
     } else {
         // `SyncRecordTableSchema` creates the table and then the indexes; the
@@ -2090,7 +2087,7 @@ pub fn save(conn: &mut Connection, draft: &mut Draft, all: &[Collection]) -> Res
         tx.execute_batch(&schema_sync::create_table_sql(&draft.collection))
             .map_err(|e| SaveError::Raw(schema_sync::go_sqlite_error(&e)))?;
 
-        let index_errors = schema_sync::create_indexes_errors(&tx, &draft.collection);
+        let index_errors = schema_sync::create_indexes_errors(tx, &draft.collection);
         if !index_errors.is_empty() {
             let mut indexes = Errors::new();
             for (i, message) in index_errors {
@@ -2130,13 +2127,9 @@ pub fn save(conn: &mut Connection, draft: &mut Draft, all: &[Collection]) -> Res
     )
     .map_err(|e| SaveError::Raw(e.to_string()))?;
 
-    let stored = Collection::find(&tx, &c.id)
+    let stored = Collection::find(tx, &c.id)
         .map_err(|e| SaveError::Raw(e.to_string()))?
         .ok_or_else(|| SaveError::Raw("created collection is missing".into()))?;
-
-    tx.commit().map_err(|e| SaveError::Raw(e.to_string()))?;
-
-    Collection::invalidate_cache();
 
     *draft = Draft {
         collection: stored,
@@ -2145,13 +2138,35 @@ pub fn save(conn: &mut Connection, draft: &mut Draft, all: &[Collection]) -> Res
     Ok(())
 }
 
-/// `onCollectionSave` normalization + validation for an existing collection.
-fn prepare_save_update(
-    conn: &Connection,
+/// `onCollectionSaveExecute` + `SyncRecordTableSchema` for a new collection.
+pub fn save(conn: &mut Connection, draft: &mut Draft, all: &[Collection]) -> Result<(), SaveError> {
+    prepare_save(conn, draft, all);
+
+    let errors = validate(conn, &draft.collection, all);
+    if !errors.is_empty() {
+        return Err(SaveError::Validation(errors));
+    }
+
+    let tx = conn.transaction().map_err(|e| SaveError::Raw(e.to_string()))?;
+    execute_save(&tx, draft)?;
+    tx.commit().map_err(|e| SaveError::Raw(e.to_string()))?;
+
+    Collection::invalidate_cache();
+    Ok(())
+}
+
+/// `SaveNoValidate` for a new collection (`ImportCollections`).
+fn save_no_validate(
+    tx: &Connection,
     draft: &mut Draft,
-    original: &Collection,
     all: &[Collection],
 ) -> Result<(), SaveError> {
+    prepare_save(tx, draft, all);
+    execute_save(tx, draft)
+}
+
+/// `onCollectionSave` normalization for an existing collection.
+fn prepare_save_update(conn: &Connection, draft: &mut Draft, original: &Collection) {
     // Auth rule change invalidates previously issued tokens.
     if original.kind == TYPE_AUTH {
         let new_rule = draft
@@ -2172,13 +2187,6 @@ fn prepare_save_update(
 
     normalize_update(draft, original);
     regenerate_view_fields(conn, &mut draft.collection);
-
-    let errors = validate_update(conn, &draft.collection, original, all);
-    if !errors.is_empty() {
-        return Err(SaveError::Validation(errors));
-    }
-
-    Ok(())
 }
 
 /// `onCollectionSaveExecute` + `SyncRecordTableSchema` inside an already open
@@ -2265,7 +2273,12 @@ pub fn save_update(
     original: &Collection,
     all: &[Collection],
 ) -> Result<(), SaveError> {
-    prepare_save_update(conn, draft, original, all)?;
+    prepare_save_update(conn, draft, original);
+
+    let errors = validate_update(conn, &draft.collection, original, all);
+    if !errors.is_empty() {
+        return Err(SaveError::Validation(errors));
+    }
 
     let tx = conn.transaction().map_err(|e| SaveError::Raw(e.to_string()))?;
     execute_save_update(&tx, draft, original)?;
@@ -2286,7 +2299,23 @@ fn save_update_tx(
     original: &Collection,
     all: &[Collection],
 ) -> Result<(), SaveError> {
-    prepare_save_update(tx, draft, original, all)?;
+    prepare_save_update(tx, draft, original);
+
+    let errors = validate_update(tx, &draft.collection, original, all);
+    if !errors.is_empty() {
+        return Err(SaveError::Validation(errors));
+    }
+
+    execute_save_update(tx, draft, original)
+}
+
+/// `SaveNoValidate` for an existing collection (`ImportCollections`).
+fn save_update_no_validate(
+    tx: &Connection,
+    draft: &mut Draft,
+    original: &Collection,
+) -> Result<(), SaveError> {
+    prepare_save_update(tx, draft, original);
     execute_save_update(tx, draft, original)
 }
 
@@ -2491,12 +2520,25 @@ pub fn import_collections(
         if a_view != b_view {
             return a_view.cmp(&b_view);
         }
-        a.collection.created.cmp(&b.collection.created)
+        a.collection
+            .created
+            .cmp(&b.collection.created)
+            .then_with(|| a.collection.updated.cmp(&b.collection.updated))
     });
 
-    // delete missing (non-system) collections first
+    let imported_id_list: Vec<String> = imported
+        .iter()
+        .map(|draft| draft.collection.id.clone())
+        .collect();
+
+    let tx = conn
+        .transaction()
+        .map_err(|e| SaveError::Raw(e.to_string()))?;
+
+    // delete missing (non-system) collections first, inside the same
+    // transaction so a later validation failure restores them
     if delete_missing {
-        let all = Collection::load_all(conn).map_err(|e| SaveError::Raw(e.to_string()))?;
+        let all = Collection::load_all(&tx).map_err(|e| SaveError::Raw(e.to_string()))?;
         for existing in &all {
             if existing.system {
                 continue;
@@ -2504,49 +2546,82 @@ pub fn import_collections(
             if imported_ids.contains(&existing.id) {
                 continue;
             }
-            delete(conn, existing).map_err(|e| SaveError::Raw(e))?;
+            delete_tx(&tx, existing).map_err(SaveError::Raw)?;
         }
     }
 
-    let all = Collection::load_all(conn).map_err(|e| SaveError::Raw(e.to_string()))?;
+    // Snapshot the pre-import collections so the post-save validation can
+    // still distinguish updates from creations (mirrors `mappedExisting`).
+    let existing_after_delete =
+        Collection::load_all(&tx).map_err(|e| SaveError::Raw(e.to_string()))?;
+    let mut originals: std::collections::HashMap<String, Collection> =
+        std::collections::HashMap::with_capacity(existing_after_delete.len());
+    for existing in existing_after_delete {
+        originals.insert(existing.id.clone(), existing);
+    }
 
+    // Phase 1 (`SaveNoValidate`): persist every import first. Forward relation
+    // references are allowed because no collection validation runs yet.
     for draft in &mut imported {
-        let original = all.iter().find(|c| c.id == draft.collection.id).cloned();
-        let result = if let Some(orig) = original {
-            save_update(conn, draft, &orig, &all)
+        let result = if let Some(original) = originals.get(&draft.collection.id).cloned() {
+            save_update_no_validate(&tx, draft, &original)
         } else {
-            save(conn, draft, &all)
+            let all = Collection::load_all(&tx).map_err(|e| SaveError::Raw(e.to_string()))?;
+            save_no_validate(&tx, draft, &all)
         };
         match result {
             Ok(()) => {}
             Err(SaveError::Validation(errors)) => {
-                // `collection_import.go`: the per-collection validation tree is
-                // JSON-serialized (raw messages, two-space indent) into one
-                // `collections` leaf.
-                let serialized =
-                    serde_json::to_string_pretty(&validation::errors_to_log_value(&errors))
-                        .unwrap_or_default();
-                let mut wrapped = validation::Errors::new();
-                wrapped.insert(
-                    "collections".into(),
-                    validation::leaf(
-                        "validation_collections_import_failure",
-                        format!(
-                            "Data validations failed for collection {} ({}):\n{}",
-                            crate::fields::go_quote(&draft.collection.name),
-                            draft.collection.id,
-                            serialized
-                        ),
-                    ),
-                );
-                return Err(SaveError::Validation(wrapped));
+                return Err(import_validation_error(draft, errors));
             }
             Err(err) => return Err(err),
         }
     }
 
+    // Phase 2: validate against the now complete collection set, exactly like
+    // `ImportCollections`'s second loop. New collections use their saved form
+    // as `original` so the self-referencing unique-id check passes.
+    let all = Collection::load_all(&tx).map_err(|e| SaveError::Raw(e.to_string()))?;
+    for draft in &imported {
+        let original = originals
+            .get(&draft.collection.id)
+            .unwrap_or(&draft.collection);
+        let errors = validate_update(&tx, &draft.collection, original, &all);
+        if !errors.is_empty() {
+            return Err(import_validation_error(draft, errors));
+        }
+    }
+
+    tx.commit().map_err(|e| SaveError::Raw(e.to_string()))?;
+
     Collection::invalidate_cache();
+
+    // `onCollectionSaveExecute`: dependent views are resaved after the import
+    // (the oracle only logs these errors).
+    let _ = resave_views_with_changed_fields(conn, &imported_id_list);
     Ok(())
+}
+
+/// `collection_import.go`: the per-collection validation tree is
+/// JSON-serialized (raw messages, two-space indent) into one `collections`
+/// leaf.
+fn import_validation_error(draft: &Draft, errors: Errors) -> SaveError {
+    let serialized = serde_json::to_string_pretty(&validation::errors_to_log_value(&errors))
+        .unwrap_or_default();
+    let mut wrapped = validation::Errors::new();
+    wrapped.insert(
+        "collections".into(),
+        validation::leaf(
+            "validation_collections_import_failure",
+            format!(
+                "Data validations failed for collection {} ({}):\n{}",
+                crate::fields::go_quote(&draft.collection.name),
+                draft.collection.id,
+                serialized
+            ),
+        ),
+    );
+    SaveError::Validation(wrapped)
 }
 
 /// `FindCollectionReferences`: relation fields pointing at `collection`.
@@ -2565,6 +2640,35 @@ pub fn find_references(collection: &Collection, all: &[Collection]) -> Vec<Strin
         }
     }
     names
+}
+
+/// `onCollectionDeleteExecute` (table/view drop + row delete) inside an already
+/// open transaction.
+fn delete_tx(tx: &Connection, collection: &Collection) -> Result<(), String> {
+    if collection.is_view() {
+        tx.execute_batch(&format!(
+            "DROP VIEW IF EXISTS {}",
+            quote_ident(&collection.name)
+        ))
+        .map_err(|e| e.to_string())?;
+    } else {
+        schema_sync::drop_table(tx, collection).map_err(|e| e.to_string())?;
+    }
+
+    // `onCollectionDeleteExecute`: trigger a views resave to detect broken
+    // view dependencies before deleting the collection row.
+    if let Err(err) =
+        resave_views_with_changed_fields_tx(tx, std::slice::from_ref(&collection.id))
+    {
+        return Err(format!(
+            "[{}] failed to delete due to existing view dependency: {}",
+            collection.name, err
+        ));
+    }
+
+    tx.execute("DELETE FROM _collections WHERE id = ?1", [&collection.id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// `onCollectionDeleteExecute` (table/view drop + row delete).
@@ -2588,29 +2692,7 @@ pub fn delete(conn: &mut Connection, collection: &Collection) -> Result<(), Stri
     }
 
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    if collection.is_view() {
-        tx.execute_batch(&format!(
-            "DROP VIEW IF EXISTS {}",
-            quote_ident(&collection.name)
-        ))
-        .map_err(|e| e.to_string())?;
-    } else {
-        schema_sync::drop_table(&tx, collection).map_err(|e| e.to_string())?;
-    }
-
-    // `onCollectionDeleteExecute`: trigger a views resave to detect broken
-    // view dependencies before deleting the collection row.
-    if let Err(err) =
-        resave_views_with_changed_fields_tx(&tx, std::slice::from_ref(&collection.id))
-    {
-        return Err(format!(
-            "[{}] failed to delete due to existing view dependency: {}",
-            collection.name, err
-        ));
-    }
-
-    tx.execute("DELETE FROM _collections WHERE id = ?1", [&collection.id])
-        .map_err(|e| e.to_string())?;
+    delete_tx(&tx, collection)?;
     tx.commit().map_err(|e| e.to_string())?;
     Collection::invalidate_cache();
     Ok(())
@@ -3166,6 +3248,134 @@ mod tests {
         )
         .unwrap();
         assert_eq!(second.id, id_checksum("base", "collide2"));
+    }
+
+    fn import_payload(
+        conn: &mut Connection,
+        collections: Value,
+        delete_missing: bool,
+    ) -> Result<(), SaveError> {
+        let list = collections.as_array().cloned().unwrap_or_default();
+        import_collections(conn, &list, delete_missing)
+    }
+
+    #[test]
+    fn import_allows_forward_relations_in_both_merge_modes() {
+        for delete_missing in [false, true] {
+            let mut conn = fresh();
+            let result = import_payload(
+                &mut conn,
+                json!([
+                    {
+                        "id": "teacher01",
+                        "type": "base",
+                        "name": "teacher_users",
+                        "fields": [{
+                            "id": "fld0000001",
+                            "name": "program_keahlian",
+                            "type": "relation",
+                            "collectionId": "program01",
+                            "maxSelect": 1,
+                        }],
+                    },
+                    // The relation target comes after its referrer, like a
+                    // PocketBase schema export.
+                    {
+                        "id": "program01",
+                        "type": "base",
+                        "name": "program_keahlian",
+                    },
+                ]),
+                delete_missing,
+            );
+
+            assert!(result.is_ok(), "import failed: {result:?}");
+            assert!(Collection::find(&conn, "teacher_users").unwrap().is_some());
+            assert!(Collection::find(&conn, "program_keahlian").unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn failed_import_rolls_back_everything() {
+        let mut conn = fresh();
+        let before: Vec<String> = Collection::load_all(&conn)
+            .unwrap()
+            .iter()
+            .map(|collection| collection.name.clone())
+            .collect();
+
+        let result = import_payload(
+            &mut conn,
+            json!([
+                {"id": "valid001", "type": "base", "name": "valid_one"},
+                {
+                    "id": "bad00001",
+                    "type": "base",
+                    "name": "bad_one",
+                    "fields": [{
+                        "id": "fld0000002",
+                        "name": "missing",
+                        "type": "relation",
+                        "collectionId": "missing01",
+                        "maxSelect": 1,
+                    }],
+                },
+            ]),
+            false,
+        );
+
+        let SaveError::Validation(errors) = result.unwrap_err() else {
+            panic!("expected a validation error");
+        };
+        assert!(validation::errors_display(&errors).contains("bad_one"));
+        assert!(
+            validation::errors_display(&errors)
+                .contains("The relation collection doesn't exist.")
+        );
+
+        // Phase 1 persisted `valid_one`, but the phase 2 validation failure
+        // must roll the whole import back (no partial schema).
+        assert!(Collection::find(&conn, "valid_one").unwrap().is_none());
+        assert!(Collection::find(&conn, "bad_one").unwrap().is_none());
+
+        let after: Vec<String> = Collection::load_all(&conn)
+            .unwrap()
+            .iter()
+            .map(|collection| collection.name.clone())
+            .collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn failed_import_does_not_delete_missing_collections() {
+        let mut conn = fresh();
+        create(&mut conn, json!({"type": "base", "name": "victim"})).unwrap();
+
+        let result = import_payload(
+            &mut conn,
+            json!([
+                {"id": "keeper01", "type": "base", "name": "keeper"},
+                {
+                    "id": "bad00001",
+                    "type": "base",
+                    "name": "bad_one",
+                    "fields": [{
+                        "id": "fld0000003",
+                        "name": "missing",
+                        "type": "relation",
+                        "collectionId": "missing02",
+                        "maxSelect": 1,
+                    }],
+                },
+            ]),
+            true,
+        );
+
+        assert!(result.is_err());
+        // `deleteMissing` ran before the failing validation, but it was part of
+        // the import transaction, so the existing collection must survive.
+        assert!(Collection::find(&conn, "victim").unwrap().is_some());
+        assert!(Collection::find(&conn, "keeper").unwrap().is_none());
     }
 
     #[test]
