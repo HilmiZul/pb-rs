@@ -17,6 +17,8 @@ concurrency:
 
 permissions:
   contents: write
+  # The release job lists and downloads this run's artifacts through the API.
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -175,18 +177,70 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Download archives
-        uses: actions/download-artifact@v4
-        with:
-          pattern: pocketbase-rs_*
-          path: dist
-          merge-multiple: true
+      # `gh run download` resolves the repository from the git remote.
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Download changelog
-        uses: actions/download-artifact@v4
-        with:
-          name: changelog
-          path: dist
+      # `actions/download-artifact` has no retry and the GitHub artifact backend
+      # occasionally resets connections mid-run ("Failed to GetSignedArtifactURL:
+      # ECONNRESET"). Download through the CLI in a retry loop instead so one
+      # transient reset does not lose a whole release.
+      - name: Download release artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          # Newest attempt wins and duplicate names (workflow re-runs) collapse.
+          listing=$(mktemp)
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false)]
+                  | sort_by(.created_at) | reverse | unique_by(.name) | .[].name' \
+            > "${listing}"
+
+          if [[ ! -s "${listing}" ]]; then
+            echo "no artifacts found for run ${RUN_ID}" >&2
+            exit 1
+          fi
+
+          while IFS= read -r name; do
+            if [[ -z "${name}" ]]; then
+              continue
+            fi
+            for attempt in 1 2 3 4 5; do
+              if gh run download "${RUN_ID}" --name "${name}" --dir dist; then
+                echo "downloaded: ${name}"
+                break
+              fi
+              if [[ "${attempt}" -eq 5 ]]; then
+                echo "giving up on artifact: ${name}" >&2
+                exit 1
+              fi
+              echo "retrying ${name} (attempt $((attempt + 1))/5) ..." >&2
+              sleep $((attempt * 5))
+            done
+          done < "${listing}"
+
+          # `gh run download` may extract into a per-artifact subdirectory
+          # depending on the CLI version; flatten so the release globs stay flat.
+          find dist -mindepth 2 -type f -exec mv -f {} dist/ \;
+          find dist -mindepth 1 -type d -exec rm -rf {} +
+
+          ls -la dist
+
+      - name: Verify release assets
+        run: |
+          set -euo pipefail
+          test -f dist/CHANGELOG.md
+
+          count=$(find dist -maxdepth 1 -name 'pocketbase-rs_*.zip' | wc -l | tr -d ' ')
+          if [[ "${count}" -ne 6 ]]; then
+            echo "expected 6 platform archives, found ${count}" >&2
+            ls -la dist >&2
+            exit 1
+          fi
 
       - name: Generate checksums
         working-directory: dist
