@@ -1373,6 +1373,66 @@ pub fn normalize_unique_index_error(
 // Field validators (`core/field_*.go`)
 // ---------------------------------------------------------------------------
 
+/// `FileField.validateRecordForFilesOP` (v0.43.2): minimal checks ensuring
+/// that a new record can be safely used for file operations.
+pub fn validate_new_record_id_for_files(
+    conn: &Connection,
+    collection: &Collection,
+    id: &str,
+) -> Option<Errors> {
+    fn id_error(node: Node) -> Option<Errors> {
+        let mut errors = Errors::new();
+        errors.insert(FIELD_NAME_ID.to_string(), node);
+        Some(errors)
+    }
+
+    if id.is_empty() {
+        return id_error(leaf(
+            "validation_missing_id",
+            "The record id is missing.",
+        ));
+    }
+    let Some(id_field) = fields_of(collection)
+        .iter()
+        .find(|field| field_name(field) == FIELD_NAME_ID)
+    else {
+        return id_error(leaf(
+            "validation_missing_id",
+            "The record id is missing.",
+        ));
+    };
+    if field_type(id_field) != "text" {
+        return id_error(leaf(
+            "validation_invalid_id_field",
+            "Expect TextField instance for the id field.",
+        ));
+    }
+    if let Some(error) = validate_plain_text(id_field, id) {
+        return id_error(error);
+    }
+
+    let check = conn.query_row(
+        &format!(
+            "SELECT (1) FROM {} WHERE {} = ?1 LIMIT 1",
+            crate::records::quote_ident(&collection.name),
+            crate::records::quote_ident(FIELD_NAME_ID)
+        ),
+        [id],
+        |_| Ok(()),
+    );
+    match check {
+        Ok(()) => id_error(leaf(
+            "validation_invalid_or_existing_id",
+            "The model id is invalid or already exists.",
+        )),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(_) => id_error(leaf(
+            "validation_invalid_or_existing_id",
+            "The model id is invalid or already exists.",
+        )),
+    }
+}
+
 fn validate_plain_text(field: &Value, value: &str) -> Option<Node> {
     let required = field_bool(field, "required") || field_bool(field, "primaryKey");
     if required && value.is_empty() {

@@ -29,7 +29,7 @@ struct Job {
 const JOBS: &[Job] = &[
     Job {
         id: "__pbDBOptimize__",
-        expression: "0 0 * * *",
+        expression: "0 */12 * * *",
     },
     Job {
         id: "__pbMFACleanup__",
@@ -149,12 +149,20 @@ fn run_job(db: &Db, id: &str) -> Result<(), String> {
         "__pbDBOptimize__" => {
             let conn = db.lock().map_err(|_| "database lock poisoned".to_string())?;
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
-            if let Some(aux) = crate::records::AUX_DB.get() {
-                if let Ok(aux) = aux.lock() {
-                    let _ = aux.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+            let aux = crate::records::AUX_DB.get().and_then(|aux| aux.lock().ok());
+            if let Some(aux) = aux.as_deref() {
+                let _ = aux.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+            }
+            // v0.43.2: optimize both databases with the 0x1fffe mask so all
+            // tables are checked for analyze.
+            if let Err(err) = conn.execute_batch("PRAGMA optimize=0x1fffe") {
+                tracing::warn!(error = %err, "Failed to run periodic PRAGMA optimize for the main DB");
+            }
+            if let Some(aux) = aux.as_deref() {
+                if let Err(err) = aux.execute_batch("PRAGMA optimize=0x1fffe") {
+                    tracing::warn!(error = %err, "Failed to run periodic PRAGMA optimize for the auxiliary DB");
                 }
             }
-            let _ = conn.execute_batch("PRAGMA optimize");
             Ok(())
         }
         "__pbMFACleanup__" => {
@@ -336,4 +344,32 @@ pub fn start_scheduler(db: Db) {
         let moment = Moment::from_unix(next_millis / 1000);
         run_due(&db, &moment);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn db_optimize_job_matches_v0433() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        pb_core::migrations::migrate_data(&conn).unwrap();
+        pb_core::seed::seed(&conn).unwrap();
+        let jobs = job_list(&conn);
+        let job = jobs
+            .iter()
+            .find(|job| job["id"] == "__pbDBOptimize__")
+            .expect("db optimize job");
+        assert_eq!(job["expression"], "0 */12 * * *");
+    }
+
+    #[test]
+    fn db_optimize_mask_is_supported_on_main_and_aux() {
+        for conn in [
+            rusqlite::Connection::open_in_memory().unwrap(),
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ] {
+            conn.execute_batch("PRAGMA optimize=0x1fffe").unwrap();
+        }
+    }
 }

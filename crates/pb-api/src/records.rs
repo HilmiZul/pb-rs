@@ -2280,24 +2280,161 @@ fn normalize_upload_name(original: &str) -> String {
     format!("{}_{}{}", stem, pb_core::ids::random_string(10), clean_ext)
 }
 
-fn save_uploaded_file(
+fn storage_root() -> std::path::PathBuf {
+    crate::records::DATA_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(|| std::path::PathBuf::from("pb_data"))
+        .join("storage")
+}
+
+/// `isPlainFilename` (v0.43.2 `deleteFilesByNamesList`): empty names and names
+/// containing path separators are skipped when deleting files.
+fn is_plain_filename(name: &str) -> bool {
+    !name.is_empty() && !name.contains('/') && !name.contains('\\')
+}
+
+/// Path components used as storage folder names must not escape the root.
+fn is_safe_path_component(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.contains('\0')
+}
+
+fn record_storage_dir_in(
+    storage_root: &std::path::Path,
+    collection_id: &str,
+    record_id: &str,
+) -> Option<std::path::PathBuf> {
+    if !is_safe_path_component(collection_id) || !is_safe_path_component(record_id) {
+        return None;
+    }
+    Some(storage_root.join(collection_id).join(record_id))
+}
+
+fn save_uploaded_file_in(
+    storage_root: &std::path::Path,
     collection_id: &str,
     record_id: &str,
     filename: &str,
     data: &[u8],
 ) -> Result<(), ApiError> {
-    let root = crate::records::DATA_DIR
-        .get()
-        .cloned()
-        .unwrap_or_else(|| std::path::PathBuf::from("pb_data"))
-        .join("storage")
-        .join(collection_id)
-        .join(record_id);
+    if !is_plain_filename(filename) {
+        return Err(ApiError::bad_request("Invalid file name."));
+    }
+    let root = record_storage_dir_in(storage_root, collection_id, record_id)
+        .ok_or_else(|| ApiError::internal("invalid storage path"))?;
     std::fs::create_dir_all(&root)
         .map_err(|e| ApiError::internal(format!("create storage dir failed: {e}")))?;
     std::fs::write(root.join(filename), data)
         .map_err(|e| ApiError::internal(format!("write uploaded file failed: {e}")))?;
     Ok(())
+}
+
+/// Deletes one record file and its thumbs directory. Mirrors the v0.43.2
+/// `deleteFilesByNamesList` plain-filename guard.
+fn delete_record_file_in(
+    storage_root: &std::path::Path,
+    collection_id: &str,
+    record_id: &str,
+    filename: &str,
+) {
+    if !is_plain_filename(filename) {
+        return;
+    }
+    let Some(root) = record_storage_dir_in(storage_root, collection_id, record_id) else {
+        return;
+    };
+    let _ = std::fs::remove_file(root.join(filename));
+    let _ = std::fs::remove_dir_all(root.join(format!("thumbs_{filename}")));
+}
+
+/// `filesystem.IsEmptyDir`: only a successful directory listing with no entries
+/// counts as empty; errors are treated as "not empty".
+fn delete_empty_record_dir_in(
+    storage_root: &std::path::Path,
+    collection_id: &str,
+    record_id: &str,
+) {
+    let Some(root) = record_storage_dir_in(storage_root, collection_id, record_id) else {
+        return;
+    };
+    let Ok(mut entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    if entries.next().is_none() {
+        let _ = std::fs::remove_dir(&root);
+    }
+}
+
+/// Deletes files uploaded by a failed create/update and, on create, the empty
+/// record directory. Disarmed with [`Self::commit`] on success.
+struct UploadedFilesGuard {
+    storage_root: std::path::PathBuf,
+    collection_id: String,
+    record_id: String,
+    is_new: bool,
+    files: Vec<String>,
+    committed: bool,
+}
+
+impl UploadedFilesGuard {
+    fn new(collection_id: &str, record_id: &str, is_new: bool) -> Self {
+        Self::with_root(storage_root(), collection_id, record_id, is_new)
+    }
+
+    fn with_root(
+        storage_root: std::path::PathBuf,
+        collection_id: &str,
+        record_id: &str,
+        is_new: bool,
+    ) -> Self {
+        Self {
+            storage_root,
+            collection_id: collection_id.to_string(),
+            record_id: record_id.to_string(),
+            is_new,
+            files: Vec::new(),
+            committed: false,
+        }
+    }
+
+    fn write(&mut self, filename: &str, data: &[u8]) -> Result<(), ApiError> {
+        self.files.push(filename.to_string());
+        save_uploaded_file_in(
+            &self.storage_root,
+            &self.collection_id,
+            &self.record_id,
+            filename,
+            data,
+        )
+    }
+
+    fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for UploadedFilesGuard {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        for filename in &self.files {
+            delete_record_file_in(
+                &self.storage_root,
+                &self.collection_id,
+                &self.record_id,
+                filename,
+            );
+        }
+        if self.is_new {
+            delete_empty_record_dir_in(&self.storage_root, &self.collection_id, &self.record_id);
+        }
+    }
 }
 
 /// `strconv.Atoi` for a query parameter.
@@ -3262,10 +3399,32 @@ pub(crate) async fn create_inner(
         return Err(ApiError::forbidden("Only superusers can perform this action."));
     }
 
+    let mut upload_guard: Option<UploadedFilesGuard> = None;
     let (body, forced_id, uploaded_names) = if is_multipart(&headers) {
         let (mut fields, files) = parse_multipart(&headers, &body)?;
         // generate record id up front so uploaded files can be stored
         let rid = pb_core::ids::default_random_id();
+        let has_files = files.values().any(|items| !items.is_empty());
+        if has_files {
+            // `FileField.validateRecordForFilesOP` (v0.43.2): validate the
+            // record id before any file operation.
+            let submitted_id = fields
+                .get("id")
+                .map(pb_core::fields::cast_to_string)
+                .filter(|id| !id.is_empty());
+            let candidate = submitted_id.as_deref().unwrap_or(&rid);
+            if let Some(errors) =
+                pb_core::record_upsert::validate_new_record_id_for_files(&conn, &collection, candidate)
+            {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "Failed to create record.",
+                    errors_to_value(&errors),
+                )
+                .with_raw_data(pb_core::validation::errors_to_log_value(&errors)));
+            }
+        }
+        let mut guard = UploadedFilesGuard::new(&collection.id, &rid, true);
         let mut uploaded_names: Vec<String> = Vec::new();
         for (key, uploaded) in files {
             let base = key
@@ -3276,7 +3435,7 @@ pub(crate) async fn create_inner(
             let mut names: Vec<String> = Vec::new();
             for f in uploaded {
                 let fname = normalize_upload_name(&f.original_name);
-                save_uploaded_file(&collection.id, &rid, &fname, &f.data)?;
+                guard.write(&fname, &f.data)?;
                 names.push(fname.clone());
                 uploaded_names.push(fname);
             }
@@ -3292,6 +3451,7 @@ pub(crate) async fn create_inner(
             merged.extend(names.into_iter().map(Value::String));
             fields.insert(base, Value::Array(merged));
         }
+        upload_guard = Some(guard);
         (fields, Some(rid), uploaded_names)
     } else {
         (bind_body(&headers, &body)?, None, Vec::new())
@@ -3406,18 +3566,20 @@ pub(crate) async fn create_inner(
     // regeneration by autogenerate or auth collections).
     if let Some(rid) = &forced_id {
         if record.id() != rid {
-            let root = crate::records::DATA_DIR
-                .get()
-                .cloned()
-                .unwrap_or_else(|| std::path::PathBuf::from("pb_data"))
-                .join("storage")
-                .join(&collection.id);
+            let new_id = record.id().to_string();
+            if !is_safe_path_component(&new_id) {
+                return Err(ApiError::bad_request("Failed to create record."));
+            }
+            let root = storage_root().join(&collection.id);
             let old_dir = root.join(rid);
-            let new_dir = root.join(record.id());
+            let new_dir = root.join(&new_id);
             if old_dir.exists() && !new_dir.exists() {
                 let _ = std::fs::rename(&old_dir, &new_dir);
             }
         }
+    }
+    if let Some(guard) = upload_guard.as_mut() {
+        guard.commit();
     }
 
     broadcast_record(&conn, &collection, &record, "create");
@@ -3519,8 +3681,10 @@ pub(crate) async fn update_inner(
         }
     }
 
+    let mut upload_guard: Option<UploadedFilesGuard> = None;
     let (body, uploaded_names) = if is_multipart(&headers) {
         let (mut fields, files) = parse_multipart(&headers, &body)?;
+        let mut guard = UploadedFilesGuard::new(&collection.id, &record_id, false);
         let mut uploaded_names: Vec<String> = Vec::new();
         for (key, uploaded) in files {
             let base = key
@@ -3531,7 +3695,7 @@ pub(crate) async fn update_inner(
             let mut names: Vec<String> = Vec::new();
             for f in uploaded {
                 let fname = normalize_upload_name(&f.original_name);
-                save_uploaded_file(&collection.id, &record_id, &fname, &f.data)?;
+                guard.write(&fname, &f.data)?;
                 names.push(fname.clone());
                 uploaded_names.push(fname);
             }
@@ -3546,6 +3710,7 @@ pub(crate) async fn update_inner(
             merged.extend(names.into_iter().map(Value::String));
             fields.insert(base, Value::Array(merged));
         }
+        upload_guard = Some(guard);
         (fields, uploaded_names)
     } else {
         (bind_body(&headers, &body)?, Vec::new())
@@ -3645,6 +3810,10 @@ pub(crate) async fn update_inner(
         apply_hook_record(&mut record, &data);
     }
 
+    if let Some(guard) = upload_guard.as_mut() {
+        guard.commit();
+    }
+
     // Replace old files: delete files that are no longer referenced.
     for (field_name, old_list) in &old_files {
         let new_list = match record.get_raw(field_name) {
@@ -3655,16 +3824,7 @@ pub(crate) async fn update_inner(
             if new_list.contains(old) {
                 continue;
             }
-            let root = crate::records::DATA_DIR
-                .get()
-                .cloned()
-                .unwrap_or_else(|| std::path::PathBuf::from("pb_data"))
-                .join("storage")
-                .join(&collection.id)
-                .join(&record_id);
-            let _ = std::fs::remove_file(root.join(old));
-            // remove thumb dir if present
-            let _ = std::fs::remove_dir_all(root.join(format!("thumbs_{}", old)));
+            delete_record_file_in(&storage_root(), &collection.id, &record_id, old);
         }
     }
 
@@ -4792,5 +4952,179 @@ mod tests {
         assert_eq!(first.name, plain);
         assert!(rx.try_recv().is_err(), "filtered topic must be suppressed");
         broker.unregister(&client_id);
+    }
+
+    #[test]
+    fn realtime_filter_allows_hidden_fields_for_superusers_only() {
+        let mut conn = fresh();
+        let collection = create(
+            &mut conn,
+            json!({
+                "type": "base", "name": "rthidden",
+                "fields": [
+                    {"name": "title", "type": "text"},
+                    {"name": "secret", "type": "text", "hidden": true}
+                ]
+            }),
+        );
+        let record_id = "rthiddenrecord1";
+        conn.execute(
+            &format!(
+                "INSERT INTO {} ({}, {}, {}) VALUES (?1, ?2, ?3)",
+                quote_table(&collection.name),
+                pb_core::records::quote_ident("id"),
+                pb_core::records::quote_ident("title"),
+                pb_core::records::quote_ident("secret"),
+            ),
+            rusqlite::params![record_id, "visible", "topsecret"],
+        )
+        .unwrap();
+        let request = RequestInfo::new(None, Map::new(), HashMap::new(), &HeaderMap::new(), "GET");
+        let filter = "secret = 'topsecret'";
+        assert!(record_matches_filter(
+            &conn,
+            &collection,
+            filter,
+            record_id,
+            &request,
+            true
+        ));
+        assert!(!record_matches_filter(
+            &conn,
+            &collection,
+            filter,
+            record_id,
+            &request,
+            false
+        ));
+    }
+
+    fn test_storage_root() -> std::path::PathBuf {
+        let suffix = pb_core::ids::random_string(10);
+        std::env::temp_dir().join(format!("pb-rs-records-test-{suffix}"))
+    }
+
+    #[test]
+    fn upload_guard_cleans_up_on_failure_and_keeps_on_commit() {
+        let root = test_storage_root();
+        let collection_id = "col123";
+        let record_id = "rec123";
+
+        // Failed create: files and the now-empty record dir are removed.
+        {
+            let mut guard =
+                UploadedFilesGuard::with_root(root.clone(), collection_id, record_id, true);
+            guard.write("a_1234567890.txt", b"one").unwrap();
+            guard.write("b_1234567890.txt", b"two").unwrap();
+            let dir = root.join(collection_id).join(record_id);
+            assert!(dir.join("a_1234567890.txt").exists());
+            assert!(dir.join("b_1234567890.txt").exists());
+        }
+        assert!(!root.join(collection_id).join(record_id).exists());
+
+        // Failed update: new files are removed but the existing dir stays.
+        let dir = root.join(collection_id).join(record_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep.txt"), b"old").unwrap();
+        {
+            let mut guard =
+                UploadedFilesGuard::with_root(root.clone(), collection_id, record_id, false);
+            guard.write("new_1234567890.txt", b"new").unwrap();
+        }
+        assert!(!dir.join("new_1234567890.txt").exists());
+        assert!(dir.join("keep.txt").exists());
+
+        // Committed uploads stay in place.
+        {
+            let mut guard =
+                UploadedFilesGuard::with_root(root.clone(), collection_id, record_id, true);
+            guard.write("ok_1234567890.txt", b"ok").unwrap();
+            guard.commit();
+        }
+        assert!(dir.join("ok_1234567890.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_record_file_removes_thumbs_and_rejects_traversal() {
+        let root = test_storage_root();
+        let collection_id = "col123";
+        let record_id = "rec123";
+        let dir = root.join(collection_id).join(record_id);
+        std::fs::create_dir_all(dir.join("thumbs_a_1234567890.txt")).unwrap();
+        std::fs::write(dir.join("a_1234567890.txt"), b"data").unwrap();
+        std::fs::write(dir.join("thumbs_a_1234567890.txt").join("thumb.png"), b"thumb").unwrap();
+
+        // Path-like names are skipped.
+        delete_record_file_in(&root, collection_id, record_id, "");
+        delete_record_file_in(&root, collection_id, record_id, "../keep.txt");
+        delete_record_file_in(&root, collection_id, record_id, "sub\\file.txt");
+        assert!(dir.join("a_1234567890.txt").exists());
+        assert!(dir.join("thumbs_a_1234567890.txt").exists());
+
+        delete_record_file_in(&root, collection_id, record_id, "a_1234567890.txt");
+        assert!(!dir.join("a_1234567890.txt").exists());
+        assert!(!dir.join("thumbs_a_1234567890.txt").exists());
+        assert!(dir.exists(), "the record directory itself is not removed");
+
+        // Empty-dir cleanup only removes genuinely empty directories.
+        delete_empty_record_dir_in(&root, collection_id, record_id);
+        assert!(!dir.exists());
+        let absent = root.join(collection_id).join("missing");
+        delete_empty_record_dir_in(&root, collection_id, "missing");
+        assert!(!absent.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn new_record_id_validation_rejects_duplicates_and_bad_ids() {
+        let mut conn = fresh();
+        let collection = create(
+            &mut conn,
+            json!({
+                "type": "base", "name": "fidcheck",
+                "fields": [{"name": "title", "type": "text"}]
+            }),
+        );
+        conn.execute(
+            &format!("INSERT INTO {} (id) VALUES (?1)", quote_table(&collection.name)),
+            ["existing1234567"],
+        )
+        .unwrap();
+
+        // Existing id -> validation_invalid_or_existing_id.
+        let errors = pb_core::record_upsert::validate_new_record_id_for_files(
+            &conn,
+            &collection,
+            "existing1234567",
+        )
+        .expect("duplicate id must be rejected");
+        let value = errors_to_value(&errors);
+        assert_eq!(
+            value["id"]["code"],
+            "validation_invalid_or_existing_id"
+        );
+        assert_eq!(
+            value["id"]["message"],
+            "The model id is invalid or already exists."
+        );
+
+        // Fresh valid id passes.
+        assert!(pb_core::record_upsert::validate_new_record_id_for_files(
+            &conn,
+            &collection,
+            "freshid12345678"
+        )
+        .is_none());
+
+        // Malformed ids fail the text field pattern/length validation.
+        assert!(pb_core::record_upsert::validate_new_record_id_for_files(
+            &conn,
+            &collection,
+            "../../evil"
+        )
+        .is_some());
     }
 }
