@@ -386,3 +386,55 @@ subcommand was exercised end-to-end on darwin/arm64: a temporary `0.1.4` build
 downloaded pb-rs `v0.2.0`, replaced the executable with executable permissions
 intact, created the `@update_v0.2.0.zip` backup, and reported “already latest”
 on the next run.
+
+## M11 — v0.43.1 → v0.43.3 upgrade  ✅ done
+
+Baseline moved through v0.43.2 to v0.43.3 (commit `4149fda8`), skipping the
+v0.43.2 multi-file-field regression fixed in v0.43.3. The port's own version is
+now `0.2.2`, while `pocketbase --version` reports the PocketBase compatibility
+version `0.43.3`.
+
+Ported production changes:
+
+1. **File upload hardening (`#8384`, v0.43.2/v0.43.3)**. New shared
+   `validate_new_record_id_for_files` (`pb-core::record_upsert`) mirrors
+   `FileField.validateRecordForFilesOP`: non-empty text id, plain-text
+   validation and an existence check that returns
+   `validation_invalid_or_existing_id` / `The model id is invalid or already
+   exists.` before any file write. Multipart create validates the submitted (or
+   generated) id before storing uploads; update/create writes go through an RAII
+   `UploadedFilesGuard` that removes files (and the now-empty record directory
+   on create) when a later rule, hook or validation step fails. Old-file cleanup
+   skips empty/path-like names and removes the matching `thumbs_<name>/`
+   directory; empty-dir cleanup only treats a successful empty listing as
+   empty. The v0.43.3 regression fix is preserved: a new record may upload
+   multiple file fields (and multiple files per field) in one request.
+2. **`__pbDBOptimize__` cron**. Schedule is now `0 */12 * * *`; the job runs
+   `wal_checkpoint(TRUNCATE)` and `PRAGMA optimize=0x1fffe` on both the main and
+   auxiliary databases, logging a warning on optimize failure.
+3. **Realtime hidden-field filter for superusers**. Superuser subscriptions may
+   target hidden fields in their `filter` option (the filter context is built
+   with hidden fields included for superusers); non-superuser filters still
+   cannot resolve hidden columns.
+4. **`Record.GetUnsavedFiles` typings/JSVM behavior**. Upstream now always
+   returns an initialized slice. The regenerated `types.d.ts` is shipped
+   verbatim, but `getUnsavedFiles` remains outside the port's rquickjs hook
+   surface (D23); there is no Rust return value to normalize.
+5. **Admin UI and typings**. `ui/` regenerated from v0.43.3 `ui/dist`: 95 files,
+   `index.html` plus the `index` and `pageConfirm*`/`pageInstaller` hashed chunks
+   changed; `spec/raw/ui-manifest.txt` was regenerated.
+   `crates/pb-core/assets/types.d.ts` and `spec/system/jsvm-types.d.ts` are
+   the v0.43.3 generated typings (807,171 bytes).
+6. **No schema/route/settings delta**. Fresh installs still produce the same
+   schema, migration chain, collections and settings seed. Upstream dependency
+   bumps are Go-only.
+
+**Verification:** `cargo test --workspace --locked`; new unit tests in
+`crates/pb-api/src/records.rs` (hidden-field realtime filter, upload guard,
+path/thumbs deletion guards, new-id validation) and `crates/pb-api/src/crons.rs`
+(schedule and optimize mask); integration test
+`crates/pb-api/tests/uploads.rs` (multi-file-field create, duplicate-id and
+traversal rejection, failed create/update cleanup, old-file/thumbs deletion);
+`tools/gate_m1.sh`, `tools/gate_m2.sh`, `tools/gate_m3.sh`, `tools/gate_m6.sh`
+and `tools/gate_m7.sh` against the v0.43.3 oracle; admin UI tree and generated
+`types.d.ts` byte-compared against the v0.43.3 oracle.

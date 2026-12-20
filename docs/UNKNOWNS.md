@@ -17,6 +17,7 @@ is out of scope for v1. These are gaps in evidence, not assumptions.
 | 10 | Logs `VACUUM` timing at the 50k threshold | the cleanup job runs every six hours; forcing the threshold needs a seeded `auxiliary.db` | seed >50k logs, run `POST /api/crons/__pbLogsCleanup__`, compare `auxiliary.db` size/WAL |
 | 11 | JXL/WebM decoding and thumbnails | the `image` crate has no JPEG-XL decoder; the oracle does not thumb JXL either | compare served bytes/content types only |
 | 12 | JSVM `TimeoutContext`, `$app.withContext(ctx)` and `Unwrap()` | v0.43.0 adds Go-context APIs that have no direct rquickjs equivalent in the port's documented hook subset (COMPATIBILITY D22) | design a context shim or declare them permanently unsupported |
+| 13 | JSVM `record.getUnsavedFiles()`/`getUploadedFiles()` | not bound by the rquickjs hook subset (COMPATIBILITY D23); v0.43.2 only normalizes the Go return value to an initialized slice, which has no runtime counterpart in the port | extend the M6 hook subset to expose uploaded files |
 
 ## Known-bounded negative results
 

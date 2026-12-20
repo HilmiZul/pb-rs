@@ -82,10 +82,10 @@ harmless. Everything not listed here is expected to match the oracle exactly.
 
 ### D1 — Historical migrations are not replayed
 
-A fresh install is created directly at the v0.43.1 schema shape; the intermediate
+A fresh install is created directly at the v0.43.3 schema shape; the intermediate
 v0.22 → v0.23 transformations (`1717233556..1717233559`) are not executed. The
 eight `_migrations` rows are still recorded, so the oracle sees a fully migrated
-database and never re-runs them. (The v0.43.0 → v0.43.1 delta added no migration:
+database and never re-runs them. (The v0.43.0 → v0.43.3 deltas added no migration:
 the schema, migration chain, collections and settings seed are unchanged.)
 
 *Why:* replaying history would add a large amount of code whose only output is the
@@ -338,8 +338,8 @@ backup) but fetches `pocketbase-rs_<version>_<os>_<arch>.zip` assets from the
 `HilmiZul/pb-rs` GitHub releases.
 
 The compared version is the **port** version (`PB_RS_VERSION`, currently
-`0.2.1`), while `pocketbase --version` keeps reporting the PocketBase
-compatibility version (`0.43.1`). This is necessary because the port and the
+`0.2.2`), while `pocketbase --version` keeps reporting the PocketBase
+compatibility version (`0.43.3`). This is necessary because the port and the
 upstream Go binary have independent release histories.
 
 *Why:* installing an upstream Go binary over the Rust executable would break
@@ -353,11 +353,24 @@ backup fails, and supports `darwin`/`linux`/`windows` on `amd64`/`arm64`.
 
 v0.43.0 added `new TimeoutContext(sec, [parentCtx?])`, `$app.withContext(ctx)`
 and the `Unwrap()` builder helper to the JSVM typings. The port ships the
-v0.43.1 `types.d.ts` (unchanged since v0.43.0) but its rquickjs hook surface
-does not bind these APIs.
+v0.43.3 `types.d.ts` but its rquickjs hook surface does not bind these APIs.
 
 *Why:* the port has no Go `context.Context` equivalent, and its hook subset only
 exposes the documented `$app.logger` / `$app.dataDir` methods.
 *Impact:* a hook that constructs a timeout context or rebinds `$app` to a
 context fails at runtime; ordinary hooks are unaffected.
+*Status:* documented gap (M6b / `docs/UNKNOWNS.md`).
+
+### D23 — JSVM record file-list helpers are not bound
+
+The v0.43.3 `types.d.ts` documents `record.getUnsavedFiles(key)` (and the
+deprecated `getUploadedFiles`). The port ships these typings but its rquickjs
+hook subset only binds `record.get`/`getString`/`getNumber`/`getBool`, so hooks
+calling the file-list helpers fail at runtime. The v0.43.2 normalization that
+makes `GetUnsavedFiles` return an initialized slice therefore has no runtime
+counterpart to update in the port.
+
+*Why:* uploaded-file hook access is outside the documented M6a hook subset.
+*Impact:* hooks that inspect or rewrite pending uploads are unaffected by the
+v0.43.2 fix and remain unsupported.
 *Status:* documented gap (M6b / `docs/UNKNOWNS.md`).
