@@ -26,6 +26,8 @@ pub const FIELD_NAME_ID: &str = "id";
 pub const FIELD_NAME_PASSWORD: &str = "password";
 /// `core.FieldNameTokenKey`
 pub const FIELD_NAME_TOKEN_KEY: &str = "tokenKey";
+/// `core.FieldNameTokenKeyChanged`
+pub const FIELD_NAME_TOKEN_KEY_CHANGED: &str = "tokenKeyChanged";
 /// `core.FieldNameEmail`
 pub const FIELD_NAME_EMAIL: &str = "email";
 /// `core.FieldNameEmailVisibility`
@@ -46,24 +48,12 @@ const EXCLUDED_NAMES: &[&str] = &[
 ];
 
 /// Reserved auth field names (`core.reservedAuthKeys`).
-pub const RESERVED_AUTH_KEYS: &[&str] = &["passwordConfirm", "oldPassword"];
+pub const RESERVED_AUTH_KEYS: &[&str] = &["passwordConfirm", "oldPassword", "tokenKeyChanged"];
 
 /// All field types known to the oracle (`core.Fields`).
 pub const TYPES: &[&str] = &[
-    "text",
-    "number",
-    "bool",
-    "email",
-    "url",
-    "date",
-    "autodate",
-    "select",
-    "file",
-    "relation",
-    "json",
-    "editor",
-    "password",
-    "geoPoint",
+    "text", "number", "bool", "email", "url", "date", "autodate", "select", "file", "relation",
+    "json", "editor", "password", "geoPoint",
 ];
 
 /// A failed JSON bind (`e.BindBody`), reported as
@@ -86,61 +76,152 @@ fn schema(kind: &str) -> Option<&'static [(&'static str, Ty)]> {
     use Ty::*;
     Some(match kind {
         "text" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("min", Int), ("max", Int), ("pattern", Str),
-            ("autogeneratePattern", Str), ("required", Bool), ("primaryKey", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("min", Int),
+            ("max", Int),
+            ("pattern", Str),
+            ("autogeneratePattern", Str),
+            ("required", Bool),
+            ("primaryKey", Bool),
         ],
         "number" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("min", FloatOrNull), ("max", FloatOrNull),
-            ("onlyInt", Bool), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("min", FloatOrNull),
+            ("max", FloatOrNull),
+            ("onlyInt", Bool),
+            ("required", Bool),
         ],
         "bool" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("required", Bool),
         ],
         "email" | "url" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("exceptDomains", StrArray), ("onlyDomains", StrArray), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("exceptDomains", StrArray),
+            ("onlyDomains", StrArray),
+            ("required", Bool),
         ],
         "date" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("min", Str), ("max", Str), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("min", Str),
+            ("max", Str),
+            ("required", Bool),
         ],
         // autodate has neither `help` nor `required` (see core/field_autodate.go)
         "autodate" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("onCreate", Bool), ("onUpdate", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("onCreate", Bool),
+            ("onUpdate", Bool),
         ],
         "select" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("values", StrArray), ("maxSelect", Int), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("values", StrArray),
+            ("maxSelect", Int),
+            ("required", Bool),
         ],
         "file" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("maxSize", Int), ("maxSelect", Int), ("mimeTypes", StrArray),
-            ("thumbs", StrArray), ("protected", Bool), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("maxSize", Int),
+            ("maxSelect", Int),
+            ("mimeTypes", StrArray),
+            ("thumbs", StrArray),
+            ("protected", Bool),
+            ("required", Bool),
         ],
         "relation" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("collectionId", Str), ("cascadeDelete", Bool),
-            ("minSelect", Int), ("maxSelect", Int), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("collectionId", Str),
+            ("cascadeDelete", Bool),
+            ("minSelect", Int),
+            ("maxSelect", Int),
+            ("required", Bool),
         ],
         "json" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("maxSize", Int), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("maxSize", Int),
+            ("required", Bool),
         ],
         "editor" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("maxSize", Int), ("convertURLs", Bool), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("maxSize", Int),
+            ("convertURLs", Bool),
+            ("required", Bool),
         ],
         "password" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("pattern", Str), ("min", Int), ("max", Int), ("cost", Int), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("pattern", Str),
+            ("min", Int),
+            ("max", Int),
+            ("cost", Int),
+            ("required", Bool),
         ],
         "geoPoint" => &[
-            ("name", Str), ("id", Str), ("system", Bool), ("hidden", Bool), ("presentable", Bool),
-            ("help", Str), ("required", Bool),
+            ("name", Str),
+            ("id", Str),
+            ("system", Bool),
+            ("hidden", Bool),
+            ("presentable", Bool),
+            ("help", Str),
+            ("required", Bool),
         ],
         _ => return None,
     })
@@ -295,7 +376,9 @@ impl FieldsList {
                 items
                     .iter()
                     .map(|item| match item.as_object() {
-                        Some(obj) => canonical(obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                        Some(obj) => {
+                            canonical(obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                        }
                         None => Value::Null,
                     })
                     .collect()
@@ -645,11 +728,22 @@ pub fn cast_to_bool(value: &Value) -> bool {
         Value::Null => false,
         Value::Bool(b) => *b,
         Value::Number(n) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
-        Value::String(s) => matches!(
-            s.as_str(),
-            "1" | "t" | "T" | "TRUE" | "true" | "True" | "0" | "f" | "F" | "FALSE" | "false"
-                | "False"
-        ) && !matches!(s.as_str(), "0" | "f" | "F" | "FALSE" | "false" | "False"),
+        Value::String(s) => {
+            matches!(
+                s.as_str(),
+                "1" | "t"
+                    | "T"
+                    | "TRUE"
+                    | "true"
+                    | "True"
+                    | "0"
+                    | "f"
+                    | "F"
+                    | "FALSE"
+                    | "false"
+                    | "False"
+            ) && !matches!(s.as_str(), "0" | "f" | "F" | "FALSE" | "false" | "False")
+        }
         Value::Array(_) | Value::Object(_) => false,
     }
 }
@@ -925,10 +1019,7 @@ pub fn column_type(field: &Value) -> &'static str {
 
 /// `fieldNameRegex` / `DefaultIdRegex`: Go's `^\w+$`.
 fn is_word(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// `DefaultFieldIdValidationRule`.
@@ -950,7 +1041,10 @@ fn validate_name(field: &Value) -> Option<Node> {
         return Some(err);
     }
     if !is_word(name) {
-        return Some(leaf("validation_match_invalid", "must be in a valid format"));
+        return Some(leaf(
+            "validation_match_invalid",
+            "must be in a valid format",
+        ));
     }
     if EXCLUDED_NAMES.contains(&name) {
         return Some(leaf("validation_not_in_invalid", "must not be in list"));
@@ -997,7 +1091,10 @@ pub fn validate_settings(
         "autodate" => {
             // no `help`, and either onCreate or onUpdate must be enabled
             if !field_bool(field, "onCreate") && !field_bool(field, "onUpdate") {
-                let err = leaf("validation_required", "either onCreate or onUpdate must be enabled");
+                let err = leaf(
+                    "validation_required",
+                    "either onCreate or onUpdate must be enabled",
+                );
                 push(&mut errs, "onCreate", Some(err.clone()));
                 push(&mut errs, "onUpdate", Some(err));
             }
@@ -1056,7 +1153,11 @@ pub fn validate_settings(
             );
             // `validation.When(f.PrimaryKey, validation.Required)` then `IsRegex`.
             if !(primary_key && field_str(field, "pattern").is_empty()) {
-                push(&mut errs, "pattern", validate_regex(field_str(field, "pattern")));
+                push(
+                    &mut errs,
+                    "pattern",
+                    validate_regex(field_str(field, "pattern")),
+                );
             } else {
                 push(&mut errs, "pattern", Some(required()));
             }
@@ -1147,7 +1248,10 @@ pub fn validate_settings(
                     push(
                         &mut errs,
                         "max",
-                        Some(leaf("validation_date_out_of_range", "the date is out of range")),
+                        Some(leaf(
+                            "validation_date_out_of_range",
+                            "the date is out of range",
+                        )),
                     );
                 }
             }
@@ -1169,14 +1273,16 @@ pub fn validate_settings(
             push(
                 &mut errs,
                 "maxSelect",
-                crate::validation::min(field_i64(field, "maxSelect"), 0)
-                    .or_else(|| crate::validation::max(field_i64(field, "maxSelect"), MAX_SAFE_JSON_INT)),
+                crate::validation::min(field_i64(field, "maxSelect"), 0).or_else(|| {
+                    crate::validation::max(field_i64(field, "maxSelect"), MAX_SAFE_JSON_INT)
+                }),
             );
             push(
                 &mut errs,
                 "maxSize",
-                crate::validation::min(field_i64(field, "maxSize"), 0)
-                    .or_else(|| crate::validation::max(field_i64(field, "maxSize"), MAX_SAFE_JSON_INT)),
+                crate::validation::min(field_i64(field, "maxSize"), 0).or_else(|| {
+                    crate::validation::max(field_i64(field, "maxSize"), MAX_SAFE_JSON_INT)
+                }),
             );
             push(&mut errs, "thumbs", validate_thumbs(field));
         }
@@ -1207,19 +1313,28 @@ pub fn validate_settings(
             }
             let min_select = field_i64(field, "minSelect");
             let max_select = field_i64(field, "maxSelect");
-            push(&mut errs, "minSelect", crate::validation::min(min_select, 0));
+            push(
+                &mut errs,
+                "minSelect",
+                crate::validation::min(min_select, 0),
+            );
             if min_select > 0 && max_select == 0 {
                 push(&mut errs, "maxSelect", Some(required()));
             } else {
-                push(&mut errs, "maxSelect", crate::validation::min(max_select, min_select));
+                push(
+                    &mut errs,
+                    "maxSelect",
+                    crate::validation::min(max_select, min_select),
+                );
             }
         }
         "json" | "editor" => {
             push(
                 &mut errs,
                 "maxSize",
-                crate::validation::min(field_i64(field, "maxSize"), 0)
-                    .or_else(|| crate::validation::max(field_i64(field, "maxSize"), MAX_SAFE_JSON_INT)),
+                crate::validation::min(field_i64(field, "maxSize"), 0).or_else(|| {
+                    crate::validation::max(field_i64(field, "maxSize"), MAX_SAFE_JSON_INT)
+                }),
             );
         }
         "password" => {
@@ -1241,7 +1356,11 @@ pub fn validate_settings(
                 crate::validation::min(field_i64(field, "cost"), 4)
                     .or_else(|| crate::validation::max(field_i64(field, "cost"), 31)),
             );
-            push(&mut errs, "pattern", validate_regex(field_str(field, "pattern")));
+            push(
+                &mut errs,
+                "pattern",
+                validate_regex(field_str(field, "pattern")),
+            );
         }
         _ => {}
     }
@@ -1287,7 +1406,10 @@ fn validate_thumbs(field: &Value) -> Option<Node> {
         let node = if ["0x0", "0x0t", "0x0b", "0x0f"].contains(&thumb) {
             Some(leaf("validation_not_in_invalid", "must not be in list"))
         } else if !is_thumb_size(thumb) {
-            Some(leaf("validation_match_invalid", "must be in a valid format"))
+            Some(leaf(
+                "validation_match_invalid",
+                "must be in a valid format",
+            ))
         } else {
             None
         };
@@ -1366,12 +1488,24 @@ mod tests {
 
     #[test]
     fn type_mismatches_fail_to_bind() {
-        assert_eq!(from_request(&json!({"name": 1, "type": "text"})), Err(BindError));
-        assert_eq!(from_request(&json!({"name": "x", "type": "text", "min": "3"})), Err(BindError));
-        assert_eq!(from_request(&json!({"name": "x", "type": "nope"})), Err(BindError));
+        assert_eq!(
+            from_request(&json!({"name": 1, "type": "text"})),
+            Err(BindError)
+        );
+        assert_eq!(
+            from_request(&json!({"name": "x", "type": "text", "min": "3"})),
+            Err(BindError)
+        );
+        assert_eq!(
+            from_request(&json!({"name": "x", "type": "nope"})),
+            Err(BindError)
+        );
         assert_eq!(from_request(&json!({"name": "x"})), Err(BindError));
         // 1.5 is not an int in Go either
-        assert_eq!(from_request(&json!({"name": "x", "type": "text", "min": 1.5})), Err(BindError));
+        assert_eq!(
+            from_request(&json!({"name": "x", "type": "text", "min": 1.5})),
+            Err(BindError)
+        );
     }
 
     #[test]
@@ -1429,14 +1563,20 @@ mod tests {
             column_type(&id),
             "TEXT PRIMARY KEY DEFAULT ('r'||lower(hex(randomblob(7)))) NOT NULL"
         );
-        let multi = from_request(&json!({"name": "s", "type": "select", "values": ["a"], "maxSelect": 2})).unwrap();
+        let multi =
+            from_request(&json!({"name": "s", "type": "select", "values": ["a"], "maxSelect": 2}))
+                .unwrap();
         assert_eq!(column_type(&multi), "JSON DEFAULT '[]' NOT NULL");
-        let single = from_request(&json!({"name": "s", "type": "select", "values": ["a"]})).unwrap();
+        let single =
+            from_request(&json!({"name": "s", "type": "select", "values": ["a"]})).unwrap();
         assert_eq!(column_type(&single), "TEXT DEFAULT '' NOT NULL");
         let number = from_request(&json!({"name": "n", "type": "number"})).unwrap();
         assert_eq!(column_type(&number), "NUMERIC DEFAULT 0 NOT NULL");
         let geo = from_request(&json!({"name": "g", "type": "geoPoint"})).unwrap();
-        assert_eq!(column_type(&geo), r#"JSON DEFAULT '{"lon":0,"lat":0}' NOT NULL"#);
+        assert_eq!(
+            column_type(&geo),
+            r#"JSON DEFAULT '{"lon":0,"lat":0}' NOT NULL"#
+        );
         let json_field = from_request(&json!({"name": "j", "type": "json"})).unwrap();
         assert_eq!(column_type(&json_field), "JSON DEFAULT NULL");
     }
@@ -1479,14 +1619,20 @@ mod tests {
         let field = from_request(&json!({"name": "a_via_b", "type": "text"})).unwrap();
         assert_eq!(
             validate_settings(&field, &base, &[])["name"],
-            leaf("validation_found_via", "The value cannot contain \"_via_\".")
+            leaf(
+                "validation_found_via",
+                "The value cannot contain \"_via_\"."
+            )
         );
 
         let field = from_request(&json!({"name": "x", "type": "select"})).unwrap();
         assert_eq!(validate_settings(&field, &base, &[])["values"], required());
 
         let field = from_request(&json!({"name": "x", "type": "relation"})).unwrap();
-        assert_eq!(validate_settings(&field, &base, &[])["collectionId"], required());
+        assert_eq!(
+            validate_settings(&field, &base, &[])["collectionId"],
+            required()
+        );
 
         let field = from_request(&json!({"name": "x", "type": "autodate"})).unwrap();
         let errs = validate_settings(&field, &base, &[]);
@@ -1496,10 +1642,9 @@ mod tests {
         let mut view = stub("view");
         view.id = "pbc_view".into();
         view.kind = "view".into();
-        let field = from_request(
-            &json!({"name": "x", "type": "relation", "collectionId": "pbc_view"}),
-        )
-        .unwrap();
+        let field =
+            from_request(&json!({"name": "x", "type": "relation", "collectionId": "pbc_view"}))
+                .unwrap();
         let errs = validate_settings(&field, &base, std::slice::from_ref(&view));
         assert_eq!(
             errs["collectionId"],
@@ -1531,8 +1676,14 @@ mod tests {
         assert_eq!(
             errs["thumbs"],
             Node::Branch(Errors::from([
-                ("1".to_string(), leaf("validation_not_in_invalid", "must not be in list")),
-                ("2".to_string(), leaf("validation_match_invalid", "must be in a valid format")),
+                (
+                    "1".to_string(),
+                    leaf("validation_not_in_invalid", "must not be in list")
+                ),
+                (
+                    "2".to_string(),
+                    leaf("validation_match_invalid", "must be in a valid format")
+                ),
             ]))
         );
     }

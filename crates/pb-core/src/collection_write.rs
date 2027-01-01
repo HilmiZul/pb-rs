@@ -16,7 +16,7 @@
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
-use crate::collections::{Collection, TYPE_AUTH, TYPE_BASE, TYPE_VIEW, AUTH_OPTION_KEYS};
+use crate::collections::{Collection, AUTH_OPTION_KEYS, TYPE_AUTH, TYPE_BASE, TYPE_VIEW};
 use crate::fields::{self, BindError, FieldsList};
 use crate::ids;
 use crate::schema_sync;
@@ -168,10 +168,21 @@ pub fn apply_request(draft: &mut Draft, body: &Value) -> Result<(), BindError> {
             // binding is independent of the submitted `type` (which may appear
             // later in the object).
             "viewQuery" => set_option(c, "viewQuery", Value::String(bind_string(value)?)),
-            "authRule" | "manageRule" | "authAlert" | "oauth2" | "passwordAuth" | "mfa"
-            | "otp" | "authToken" | "passwordResetToken" | "emailChangeToken"
-            | "verificationToken" | "fileToken" | "verificationTemplate"
-            | "resetPasswordTemplate" | "confirmEmailChangeTemplate" => {
+            "authRule"
+            | "manageRule"
+            | "authAlert"
+            | "oauth2"
+            | "passwordAuth"
+            | "mfa"
+            | "otp"
+            | "authToken"
+            | "passwordResetToken"
+            | "emailChangeToken"
+            | "verificationToken"
+            | "fileToken"
+            | "verificationTemplate"
+            | "resetPasswordTemplate"
+            | "confirmEmailChangeTemplate" => {
                 ensure_auth_options(c);
                 bind_auth_option(c, key, value)?;
             }
@@ -1115,7 +1126,11 @@ fn validate_inner(
     }
 
     // Name
-    validation::push(&mut errs, "name", validate_collection_name(conn, c, all, original));
+    validation::push(
+        &mut errs,
+        "name",
+        validate_collection_name(conn, c, all, original),
+    );
 
     // Fields
     let list = c.field_list();
@@ -1245,10 +1260,7 @@ fn validate_inner(
 }
 
 fn is_word(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// `collectionNameRegex` is Go's `^\w+$`.
@@ -1293,8 +1305,9 @@ fn validate_collection_name(
         .map(|o| o.id.clone())
         .unwrap_or_else(|| id_checksum(&c.kind, ""));
     let unique = |exclude: Option<&str>| {
-        !all.iter()
-            .any(|other| other.name.eq_ignore_ascii_case(name) && Some(other.id.as_str()) != exclude)
+        !all.iter().any(|other| {
+            other.name.eq_ignore_ascii_case(name) && Some(other.id.as_str()) != exclude
+        })
     };
     if !unique(Some(exclude_id.as_str())) {
         return Some(validation::leaf(
@@ -1367,7 +1380,10 @@ fn validate_fields(
                     if fields::field_type(old_field) != fields::field_type(field) {
                         errs.insert(
                             i.to_string(),
-                            validation::leaf("validation_field_type_change", "Field type cannot be changed."),
+                            validation::leaf(
+                                "validation_field_type_change",
+                                "Field type cannot be changed.",
+                            ),
                         );
                     }
                 }
@@ -1384,7 +1400,10 @@ fn validate_fields(
                     if fields::field_type(old) != fields::field_type(field) {
                         errs.insert(
                             i.to_string(),
-                            validation::leaf("validation_field_type_change", "Field type cannot be changed."),
+                            validation::leaf(
+                                "validation_field_type_change",
+                                "Field type cannot be changed.",
+                            ),
                         );
                     }
                 }
@@ -1488,111 +1507,116 @@ fn check_min_fields(list: &FieldsList, c: &Collection) -> Option<Node> {
         return None;
     }
 
-    let check = |list: &FieldsList, name: &str, kind: &str, err: Node| -> Option<Node> {
-        match list.get_by_name(name) {
-            None => Some(err),
-            Some(field) if fields::field_type(field) != kind => Some(err),
-            Some(_) => None,
+    let must_be = |name: &str, err: Node| -> Option<Node> {
+        let mut inner = Errors::new();
+        inner.insert(name.into(), err);
+        validation::branch(inner)
+    };
+
+    // Order matters: matches `checkMinFields` in v0.44.0.
+    let token_key = match list.get_by_name(fields::FIELD_NAME_TOKEN_KEY) {
+        Some(field) if fields::field_type(field) == "text" => field,
+        _ => {
+            return Some(validation::leaf(
+                "validation_missing_tokenKey_field",
+                "System \"tokenKey\" field is required.",
+            ))
         }
     };
-    if let Some(err) = check(
-        list,
-        fields::FIELD_NAME_PASSWORD,
-        "password",
-        validation::leaf(
-            "validation_missing_password_field",
-            "System \"password\" field is required.",
-        ),
-    ) {
-        return Some(err);
-    }
-    if let Some(err) = check(
-        list,
-        fields::FIELD_NAME_TOKEN_KEY,
-        "text",
-        validation::leaf(
-            "validation_missing_tokenKey_field",
-            "System \"tokenKey\" field is required.",
-        ),
-    ) {
-        return Some(err);
-    }
-    if let Some(err) = check(
-        list,
-        fields::FIELD_NAME_EMAIL,
-        "email",
-        validation::leaf(
-            "validation_missing_email_field",
-            "System \"email\" field is required.",
-        ),
-    ) {
-        return Some(err);
-    }
-    if let Some(err) = check(
-        list,
-        fields::FIELD_NAME_EMAIL_VISIBILITY,
-        "bool",
-        validation::leaf(
-            "validation_missing_emailVisibility_field",
-            "System \"emailVisibility\" field is required.",
-        ),
-    ) {
-        return Some(err);
-    }
-    if let Some(err) = check(
-        list,
-        fields::FIELD_NAME_VERIFIED,
-        "bool",
-        validation::leaf(
-            "validation_missing_verified_field",
-            "System \"verified\" field is required.",
-        ),
-    ) {
-        return Some(err);
+    if !(fields::field_bool(token_key, "hidden") && fields::field_bool(token_key, "system")) {
+        return must_be(
+            fields::FIELD_NAME_TOKEN_KEY,
+            validation::leaf(
+                "validation_must_be_system_and_hidden",
+                "The field must be marked as \"System\" and \"Hidden\".",
+            ),
+        );
     }
 
-    // System flag checks. `initDefaultFields` already enforces them, so these
-    // only fire for hand-crafted input; kept for parity with `checkMinFields`.
-    let system_and_hidden = |name: &str| {
-        let field = list.get_by_name(name).expect("checked above");
-        !(fields::field_bool(field, "hidden") && fields::field_bool(field, "system"))
+    let password = match list.get_by_name(fields::FIELD_NAME_PASSWORD) {
+        Some(field) if fields::field_type(field) == "password" => field,
+        _ => {
+            return Some(validation::leaf(
+                "validation_missing_password_field",
+                "System \"password\" field is required.",
+            ))
+        }
     };
-    for name in [fields::FIELD_NAME_PASSWORD, fields::FIELD_NAME_TOKEN_KEY] {
-        if system_and_hidden(name) {
-            let mut inner = Errors::new();
-            inner.insert(
-                name.into(),
-                validation::leaf(
-                    "validation_must_be_system_and_hidden",
-                    "The field must be marked as \"System\" and \"Hidden\".",
-                ),
-            );
-            return validation::branch(inner);
-        }
+    if !(fields::field_bool(password, "hidden") && fields::field_bool(password, "system")) {
+        return must_be(
+            fields::FIELD_NAME_PASSWORD,
+            validation::leaf(
+                "validation_must_be_system_and_hidden",
+                "The field must be marked as \"System\" and \"Hidden\".",
+            ),
+        );
     }
-    for name in [
-        fields::FIELD_NAME_EMAIL,
-        fields::FIELD_NAME_EMAIL_VISIBILITY,
-        fields::FIELD_NAME_VERIFIED,
-    ] {
-        let field = list.get_by_name(name).expect("checked above");
-        if !fields::field_bool(field, "system") {
-            let mut inner = Errors::new();
-            inner.insert(
-                name.into(),
-                validation::leaf(
-                    "validation_must_be_system",
-                    "The field must be marked as \"System\".",
-                ),
-            );
-            return validation::branch(inner);
+
+    let email = match list.get_by_name(fields::FIELD_NAME_EMAIL) {
+        Some(field) if fields::field_type(field) == "email" => field,
+        _ => {
+            return Some(validation::leaf(
+                "validation_missing_email_field",
+                "System \"email\" field is required.",
+            ))
         }
+    };
+    if !fields::field_bool(email, "system") {
+        return must_be(
+            fields::FIELD_NAME_EMAIL,
+            validation::leaf(
+                "validation_must_be_system",
+                "The field must be marked as \"System\".",
+            ),
+        );
+    }
+
+    let email_visibility = match list.get_by_name(fields::FIELD_NAME_EMAIL_VISIBILITY) {
+        Some(field) if fields::field_type(field) == "bool" => field,
+        _ => {
+            return Some(validation::leaf(
+                "validation_missing_emailVisibility_field",
+                "System \"emailVisibility\" field is required.",
+            ))
+        }
+    };
+    if !fields::field_bool(email_visibility, "system") {
+        return must_be(
+            fields::FIELD_NAME_EMAIL_VISIBILITY,
+            validation::leaf(
+                "validation_must_be_system",
+                "The field must be marked as \"System\".",
+            ),
+        );
+    }
+
+    let verified = match list.get_by_name(fields::FIELD_NAME_VERIFIED) {
+        Some(field) if fields::field_type(field) == "bool" => field,
+        _ => {
+            return Some(validation::leaf(
+                "validation_missing_verified_field",
+                "System \"verified\" field is required.",
+            ))
+        }
+    };
+    if !fields::field_bool(verified, "system") {
+        return must_be(
+            fields::FIELD_NAME_VERIFIED,
+            validation::leaf(
+                "validation_must_be_system",
+                "The field must be marked as \"System\".",
+            ),
+        );
     }
 
     None
 }
 
-fn validate_indexes(conn: &Connection, c: &Collection, original: Option<&Collection>) -> Option<Node> {
+fn validate_indexes(
+    conn: &Connection,
+    c: &Collection,
+    original: Option<&Collection>,
+) -> Option<Node> {
     let indexes = c.index_list();
 
     if c.kind == TYPE_VIEW && !indexes.is_empty() {
@@ -1798,7 +1822,9 @@ fn validate_auth_options(c: &Collection, original: Option<&Collection>) -> Optio
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            let identity = password_auth.get("identityFields").and_then(Value::as_array);
+            let identity = password_auth
+                .get("identityFields")
+                .and_then(Value::as_array);
             let empty = identity.map(|items| items.is_empty()).unwrap_or(true);
             if empty {
                 errs.insert(
@@ -2147,7 +2173,9 @@ pub fn save(conn: &mut Connection, draft: &mut Draft, all: &[Collection]) -> Res
         return Err(SaveError::Validation(errors));
     }
 
-    let tx = conn.transaction().map_err(|e| SaveError::Raw(e.to_string()))?;
+    let tx = conn
+        .transaction()
+        .map_err(|e| SaveError::Raw(e.to_string()))?;
     execute_save(&tx, draft)?;
     tx.commit().map_err(|e| SaveError::Raw(e.to_string()))?;
 
@@ -2175,7 +2203,11 @@ fn prepare_save_update(conn: &Connection, draft: &mut Draft, original: &Collecti
             .get("authRule")
             .cloned()
             .unwrap_or(Value::Null);
-        let old_rule = original.options.get("authRule").cloned().unwrap_or(Value::Null);
+        let old_rule = original
+            .options
+            .get("authRule")
+            .cloned()
+            .unwrap_or(Value::Null);
         if new_rule != old_rule {
             if let Some(obj) = draft.collection.options.as_object_mut() {
                 if let Some(config) = obj.get_mut("authToken").and_then(Value::as_object_mut) {
@@ -2252,9 +2284,7 @@ fn execute_save_update(
         }
     }
 
-    let stored = match Collection::find(&tx, &c.id)
-        .map_err(|e| SaveError::Raw(e.to_string()))?
-    {
+    let stored = match Collection::find(&tx, &c.id).map_err(|e| SaveError::Raw(e.to_string()))? {
         Some(s) => s,
         None => return Err(SaveError::NotFound),
     };
@@ -2280,7 +2310,9 @@ pub fn save_update(
         return Err(SaveError::Validation(errors));
     }
 
-    let tx = conn.transaction().map_err(|e| SaveError::Raw(e.to_string()))?;
+    let tx = conn
+        .transaction()
+        .map_err(|e| SaveError::Raw(e.to_string()))?;
     execute_save_update(&tx, draft, original)?;
     tx.commit().map_err(|e| SaveError::Raw(e.to_string()))?;
 
@@ -2468,8 +2500,13 @@ pub fn import_collections(
     let mut imported: Vec<Draft> = Vec::with_capacity(to_import.len());
     let mut imported_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for data in to_import {
-        let (kind, name) = factory_extract(data).map_err(|_| SaveError::Raw("invalid collection data".into()))?;
-        let kind = if kind.is_empty() { TYPE_BASE.to_string() } else { kind };
+        let (kind, name) =
+            factory_extract(data).map_err(|_| SaveError::Raw("invalid collection data".into()))?;
+        let kind = if kind.is_empty() {
+            TYPE_BASE.to_string()
+        } else {
+            kind
+        };
         let name = if name.is_empty() {
             // fall back to id
             data.get("id")
@@ -2499,7 +2536,8 @@ pub fn import_collections(
             factory(&kind, &name)
         };
 
-        apply_request(&mut draft, data).map_err(|_| SaveError::Raw("invalid collection data".into()))?;
+        apply_request(&mut draft, data)
+            .map_err(|_| SaveError::Raw("invalid collection data".into()))?;
 
         // ensure type defaults to the bound value
         if draft.collection.kind.is_empty() {
@@ -2606,8 +2644,8 @@ pub fn import_collections(
 /// JSON-serialized (raw messages, two-space indent) into one `collections`
 /// leaf.
 fn import_validation_error(draft: &Draft, errors: Errors) -> SaveError {
-    let serialized = serde_json::to_string_pretty(&validation::errors_to_log_value(&errors))
-        .unwrap_or_default();
+    let serialized =
+        serde_json::to_string_pretty(&validation::errors_to_log_value(&errors)).unwrap_or_default();
     let mut wrapped = validation::Errors::new();
     wrapped.insert(
         "collections".into(),
@@ -2657,8 +2695,7 @@ fn delete_tx(tx: &Connection, collection: &Collection) -> Result<(), String> {
 
     // `onCollectionDeleteExecute`: trigger a views resave to detect broken
     // view dependencies before deleting the collection row.
-    if let Err(err) =
-        resave_views_with_changed_fields_tx(tx, std::slice::from_ref(&collection.id))
+    if let Err(err) = resave_views_with_changed_fields_tx(tx, std::slice::from_ref(&collection.id))
     {
         return Err(format!(
             "[{}] failed to delete due to existing view dependency: {}",
@@ -2726,10 +2763,7 @@ pub fn truncate(
     let result = (|| -> Result<(), DeleteError> {
         loop {
             let ids: Vec<String> = {
-                let sql = format!(
-                    "SELECT id FROM {} LIMIT 500",
-                    quote_ident(&collection.name)
-                );
+                let sql = format!("SELECT id FROM {} LIMIT 500", quote_ident(&collection.name));
                 let mut stmt = conn
                     .prepare(&sql)
                     .map_err(|e| DeleteError::Raw(e.to_string()))?;
@@ -2737,10 +2771,7 @@ pub fn truncate(
                     .query([])
                     .map_err(|e| DeleteError::Raw(e.to_string()))?;
                 let mut ids = Vec::new();
-                while let Some(row) = rows
-                    .next()
-                    .map_err(|e| DeleteError::Raw(e.to_string()))?
-                {
+                while let Some(row) = rows.next().map_err(|e| DeleteError::Raw(e.to_string()))? {
                     ids.push(
                         row.get::<_, String>(0)
                             .map_err(|e| DeleteError::Raw(e.to_string()))?,
@@ -2781,11 +2812,7 @@ pub fn truncate(
 
 /// `collectionValidator.checkRule`: ensure a rule expression parses and every
 /// referenced field resolves against the collection schema.
-fn validate_rule(
-    c: &Collection,
-    rule: &str,
-    all: &[Collection],
-) -> Result<(), String> {
+fn validate_rule(c: &Collection, rule: &str, all: &[Collection]) -> Result<(), String> {
     use std::collections::HashMap;
 
     let by_id: HashMap<&str, &Collection> = all.iter().map(|col| (col.id.as_str(), col)).collect();
@@ -2900,21 +2927,21 @@ mod tests {
         assert_eq!(base.index_list().len(), 0);
 
         let auth = factory("auth", "members").collection;
-        assert_eq!(auth.field_list().names(), vec![
-            "id",
-            "password",
-            "tokenKey",
-            "email",
-            "emailVisibility",
-            "verified"
-        ]);
+        assert_eq!(
+            auth.field_list().names(),
+            vec![
+                "id",
+                "password",
+                "tokenKey",
+                "email",
+                "emailVisibility",
+                "verified"
+            ]
+        );
         assert_eq!(auth.index_list().len(), 2);
         assert!(auth.index_list()[0].contains("`tokenKey`"));
         assert!(auth.index_list()[1].contains("WHERE `email` != ''"));
-        assert_eq!(
-            auth.options["authRule"],
-            Value::String(String::new())
-        );
+        assert_eq!(auth.options["authRule"], Value::String(String::new()));
         assert_eq!(auth.options["oauth2"]["mappedFields"]["name"], "");
     }
 
@@ -3102,7 +3129,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(created.field_list().names(), vec!["id", "title"]);
-        assert_eq!(fields::field_str(&created.field_list().items()[1], "help"), "second");
+        assert_eq!(
+            fields::field_str(&created.field_list().items()[1], "help"),
+            "second"
+        );
     }
 
     #[test]
@@ -3175,11 +3205,7 @@ mod tests {
             .into_iter()
             .find(|c| c.name == "users")
             .unwrap();
-        let err = create(
-            &mut conn,
-            json!({"type": "base", "name": existing.id}),
-        )
-        .unwrap_err();
+        let err = create(&mut conn, json!({"type": "base", "name": existing.id})).unwrap_err();
         let SaveError::Validation(errors) = err else {
             panic!("expected validation error")
         };
@@ -3291,7 +3317,9 @@ mod tests {
 
             assert!(result.is_ok(), "import failed: {result:?}");
             assert!(Collection::find(&conn, "teacher_users").unwrap().is_some());
-            assert!(Collection::find(&conn, "program_keahlian").unwrap().is_some());
+            assert!(Collection::find(&conn, "program_keahlian")
+                .unwrap()
+                .is_some());
         }
     }
 
@@ -3329,8 +3357,7 @@ mod tests {
         };
         assert!(validation::errors_display(&errors).contains("bad_one"));
         assert!(
-            validation::errors_display(&errors)
-                .contains("The relation collection doesn't exist.")
+            validation::errors_display(&errors).contains("The relation collection doesn't exist.")
         );
 
         // Phase 1 persisted `valid_one`, but the phase 2 validation failure
@@ -3425,5 +3452,136 @@ mod tests {
 
         let base = create(&mut conn, json!({"type": "base", "name": "trunc"})).unwrap();
         truncate(&mut conn, &base).unwrap();
+    }
+
+    #[test]
+    fn token_key_changed_is_reserved_and_min_fields_use_v44_order() {
+        let mut conn = fresh();
+
+        // `tokenKeyChanged` joins the reserved auth field names.
+        let err = create(
+            &mut conn,
+            json!({
+                "type": "auth",
+                "name": "reservedkey",
+                "fields": [{"name": "tokenKeyChanged", "type": "text"}],
+            }),
+        )
+        .unwrap_err();
+        let SaveError::Validation(errors) = err else {
+            panic!("expected validation error")
+        };
+        // The index is the appended field position (6 system/custom fields before it).
+        let fields_err = &errors["fields"];
+        let Node::Branch(field_errs) = fields_err else {
+            panic!("expected fields branch: {fields_err:?}")
+        };
+        let first_key = field_errs.keys().next().unwrap();
+        assert_eq!(
+            field_errs[first_key],
+            Node::Branch(Errors::from([(
+                "name".to_string(),
+                validation::leaf(
+                    "validation_reserved_field_name",
+                    "The field name is reserved and cannot be used."
+                )
+            )]))
+        );
+
+        // check_min_fields order: tokenKey, password, email, emailVisibility, verified.
+        let auth = factory("auth", "ordered").collection;
+        assert_eq!(
+            check_min_fields(&FieldsList::new(), &auth),
+            Some(validation::required())
+        );
+        let mut list = FieldsList::new();
+        list.add(
+            fields::from_request(&json!({
+                "name": "id", "type": "text", "primaryKey": true
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            check_min_fields(&list, &auth),
+            Some(validation::leaf(
+                "validation_missing_tokenKey_field",
+                "System \"tokenKey\" field is required."
+            ))
+        );
+        list.add(
+            fields::from_request(&json!({
+                "name": "tokenKey", "type": "text", "system": true, "hidden": false
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            check_min_fields(&list, &auth),
+            Some(Node::Branch(Errors::from([(
+                "tokenKey".to_string(),
+                validation::leaf(
+                    "validation_must_be_system_and_hidden",
+                    "The field must be marked as \"System\" and \"Hidden\"."
+                )
+            )])))
+        );
+        list.add(
+            fields::from_request(&json!({
+                "name": "tokenKey", "type": "text", "system": true, "hidden": true
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            check_min_fields(&list, &auth),
+            Some(validation::leaf(
+                "validation_missing_password_field",
+                "System \"password\" field is required."
+            ))
+        );
+        list.add(
+            fields::from_request(&json!({
+                "name": "password", "type": "password", "system": true, "hidden": true
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            check_min_fields(&list, &auth),
+            Some(validation::leaf(
+                "validation_missing_email_field",
+                "System \"email\" field is required."
+            ))
+        );
+        list.add(
+            fields::from_request(&json!({
+                "name": "email", "type": "email", "system": true
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            check_min_fields(&list, &auth),
+            Some(validation::leaf(
+                "validation_missing_emailVisibility_field",
+                "System \"emailVisibility\" field is required."
+            ))
+        );
+        list.add(
+            fields::from_request(&json!({
+                "name": "emailVisibility", "type": "bool", "system": true
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            check_min_fields(&list, &auth),
+            Some(validation::leaf(
+                "validation_missing_verified_field",
+                "System \"verified\" field is required."
+            ))
+        );
+        list.add(
+            fields::from_request(&json!({
+                "name": "verified", "type": "bool", "system": true
+            }))
+            .unwrap(),
+        );
+        assert_eq!(check_min_fields(&list, &auth), None);
     }
 }

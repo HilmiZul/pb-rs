@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+pb-core = { path = "../pb-core" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json = { version = "1", features = ["preserve_order"] }

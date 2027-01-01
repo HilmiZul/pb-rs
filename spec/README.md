@@ -1,8 +1,8 @@
 # spec/
 
 Machine-readable facts recovered from the oracle binary
-(`ece57681…4b60`, v0.43.3, commit `4149fda8…`). Regenerate with the scripts in
-`tools/`; do not hand-edit.
+(v0.44.0, commit `150266e5…`). Regenerate with the scripts in `tools/`; do not
+hand-edit.
 
 | File | Contents | Producer |
 |---|---|---|
@@ -27,13 +27,17 @@ Machine-readable facts recovered from the oracle binary
   `pageConfirm*`/`pageInstaller` chunks were renamed. v0.43.3 changed only
   `index.html` plus the `index` and `pageConfirm*`/`pageInstaller` chunks (the
   header version label and rehashed installer/confirm pages); the tree is still
-  95 files and `spec/raw/ui-manifest.txt` was regenerated.
+  95 files and `spec/raw/ui-manifest.txt` was regenerated. v0.44.0 updated
+  `index.html` and renamed the `index`, `index.css`, `docs*` and
+  `pageConfirm*`/`pageInstaller` hashed chunks (search-history limit and
+  form styling tweaks); the tree remains 95 files and
+  `spec/raw/ui-manifest.txt` was regenerated from the v0.44.0 binary.
 - `routes-full.tsv` gained `POST /api/oauth2-redirect/confirm` in v0.43.0 and
-  is unchanged in v0.43.3. `schema.sql`, `system/settings.json`,
+  is unchanged through v0.44.0. `schema.sql`, `system/settings.json`,
   `system/collections.json` and `system/migrations.txt` are unchanged from
-  v0.42.3; they were re-verified against v0.43.3.
-- `system/jsvm-types.d.ts` was regenerated from the v0.43.3 fresh install
-  (807,171 bytes); the v0.43.3 diff from v0.43.1 is the generated timestamp,
-  Go type-alias renaming churn, and an updated `filepath` namespace.
+  v0.42.3; they were re-verified against v0.44.0.
+- `system/jsvm-types.d.ts` was regenerated from the v0.44.0 fresh install
+  (807,663 bytes, timestamp `1798540225`); v0.44.0 adds the `$inflector.*`
+  bindings and goja/type updates.
 - Token secrets in `system/collections.json` are the **defaults generated for a fresh
   install**, not secrets of any deployed instance.

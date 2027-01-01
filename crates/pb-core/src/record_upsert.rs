@@ -116,9 +116,9 @@ impl FieldValue {
             FieldValue::Bool(b) => Sql::Integer(if *b { 1 } else { 0 }),
             FieldValue::List(items) => {
                 if multiple {
-                    Sql::Text(go_json::marshal(
-                        &Value::Array(items.iter().cloned().map(Value::String).collect()),
-                    ))
+                    Sql::Text(go_json::marshal(&Value::Array(
+                        items.iter().cloned().map(Value::String).collect(),
+                    )))
                 } else {
                     Sql::Text(items.last().cloned().unwrap_or_default())
                 }
@@ -177,6 +177,10 @@ pub struct RecordModel {
     pub collection: Arc<Collection>,
     data: BTreeMap<String, FieldValue>,
     original: BTreeMap<String, FieldValue>,
+    /// `originalData[FieldNameTokenKey]` used by `PublicExport` to flag a
+    /// rotated token key (`tokenKeyChanged`). Not refreshed by `after_save`,
+    /// matching Go (where save does not call `PostScan`).
+    original_token_key: String,
     pub is_new: bool,
     pub last_saved_pk: String,
     pk: String,
@@ -210,6 +214,7 @@ impl RecordModel {
             collection,
             data: BTreeMap::new(),
             original,
+            original_token_key: String::new(),
             is_new: true,
             last_saved_pk: String::new(),
             pk: String::new(),
@@ -236,6 +241,7 @@ impl RecordModel {
             collection,
             data: BTreeMap::new(),
             original: BTreeMap::new(),
+            original_token_key: String::new(),
             is_new: false,
             last_saved_pk: String::new(),
             pk: String::new(),
@@ -264,6 +270,12 @@ impl RecordModel {
             };
             if name == FIELD_NAME_ID {
                 record.pk = match &value {
+                    FieldValue::Text(s) => s.clone(),
+                    _ => String::new(),
+                };
+            }
+            if name == FIELD_NAME_TOKEN_KEY {
+                record.original_token_key = match &value {
                     FieldValue::Text(s) => s.clone(),
                     _ => String::new(),
                 };
@@ -313,7 +325,10 @@ impl RecordModel {
     }
 
     pub fn has_manage_access(&self) -> bool {
-        matches!(self.access_level, AccessLevel::Manager | AccessLevel::Superuser)
+        matches!(
+            self.access_level,
+            AccessLevel::Manager | AccessLevel::Superuser
+        )
     }
 
     pub fn id(&self) -> &str {
@@ -356,16 +371,24 @@ impl RecordModel {
         }
     }
 
-    /// `Record.ValidatePassword` against the original stored hash.
+    /// `Record.ValidatePassword` against the current (or stored) field hash.
     pub fn validate_password(&self, plain: &str) -> bool {
+        let hash = match self.get_raw(FIELD_NAME_PASSWORD) {
+            Some(FieldValue::Password { hash, .. }) => hash,
+            _ => String::new(),
+        };
+        validate_bcrypt_password(&hash, plain)
+    }
+
+    /// `RecordUpsert.checkOldPassword` validates against `record.Original()`,
+    /// even though the form has already loaded the new plain password into
+    /// the live record data.
+    fn validate_original_password(&self, plain: &str) -> bool {
         let hash = match self.original.get(FIELD_NAME_PASSWORD) {
             Some(FieldValue::Password { hash, .. }) => hash.clone(),
             _ => String::new(),
         };
-        if hash.is_empty() || plain.is_empty() {
-            return false;
-        }
-        bcrypt::verify(plain, &hash).unwrap_or(false)
+        validate_bcrypt_password(&hash, plain)
     }
 
     /// `Record.GetRaw`.
@@ -549,9 +572,7 @@ impl RecordModel {
                 let value = match find_field(&self.collection, &field_name) {
                     Some(field) if field_type(field) == "json" => {
                         match record_copy.get_raw(&field_name) {
-                            Some(FieldValue::Json(raw)) if !raw.is_empty() => {
-                                Value::String(raw)
-                            }
+                            Some(FieldValue::Json(raw)) if !raw.is_empty() => Value::String(raw),
                             _ => Value::Null,
                         }
                     }
@@ -607,9 +628,7 @@ impl RecordModel {
             let Some(field) = find_field(&self.collection, &field_name) else {
                 continue;
             };
-            if field_bool(field, "hidden")
-                && (!is_auth || field_name != FIELD_NAME_PASSWORD)
-            {
+            if field_bool(field, "hidden") && (!is_auth || field_name != FIELD_NAME_PASSWORD) {
                 match self.original.get(&field_name) {
                     Some(original) => {
                         self.data.insert(field_name, original.clone());
@@ -639,10 +658,7 @@ impl RecordModel {
             _ => false,
         };
 
-        if !self.is_new
-            && !self.has_manage_access()
-            && self.email() != original_email
-        {
+        if !self.is_new && !self.has_manage_access() && self.email() != original_email {
             errors.insert("email".into(), values_mismatch());
         }
         if !self.has_manage_access() && self.verified() != original_verified {
@@ -674,7 +690,7 @@ impl RecordModel {
         {
             if self.old_password.is_empty() {
                 errors.insert("oldPassword".into(), crate::validation::required());
-            } else if !self.validate_password(&self.old_password) {
+            } else if !self.validate_original_password(&self.old_password) {
                 errors.insert(
                     "oldPassword".into(),
                     leaf(
@@ -774,6 +790,33 @@ impl RecordModel {
 
         // OnRecordUpdateExecute -> callFieldInterceptors(updateExecute)
         self.run_autodate(false);
+
+        // OnRecordUpdateExecute system hook for auth records: delete all
+        // pre-existing external auths on unverified -> verified upgrade and
+        // force refresh the token key.
+        if self.collection.is_auth() {
+            let original_verified = matches!(
+                self.original.get(FIELD_NAME_VERIFIED),
+                Some(FieldValue::Bool(true))
+            );
+            if !original_verified && self.verified() {
+                let count: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM `_externalAuths` WHERE `collectionRef` = ?1 AND `recordRef` = ?2",
+                        rusqlite::params![self.collection.id, self.pk],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| SubmitError::Raw(e.to_string()))?;
+                if count > 0 {
+                    conn.execute(
+                        "DELETE FROM `_externalAuths` WHERE `collectionRef` = ?1 AND `recordRef` = ?2",
+                        rusqlite::params![self.collection.id, self.pk],
+                    )
+                    .map_err(|e| SubmitError::Raw(e.to_string()))?;
+                    self.refresh_token_key();
+                }
+            }
+        }
 
         // onRecordSaveExecute: auth token key refresh + cross-collection id check
         if self.collection.is_auth() {
@@ -1077,12 +1120,7 @@ impl RecordModel {
         None
     }
 
-    fn validate_file(
-        &self,
-        conn: &Connection,
-        field: &Value,
-        value: &FieldValue,
-    ) -> Option<Node> {
+    fn validate_file(&self, conn: &Connection, field: &Value, value: &FieldValue) -> Option<Node> {
         let FieldValue::List(files) = value else {
             return Some(unsupported_value_type());
         };
@@ -1148,7 +1186,10 @@ impl RecordModel {
             let value = self
                 .get_raw(name)
                 .unwrap_or_else(|| prepare_value(field, None));
-            result.insert(name.to_string(), value.to_db(field_type(field), is_multiple(field)));
+            result.insert(
+                name.to_string(),
+                value.to_db(field_type(field), is_multiple(field)),
+            );
         }
         result
     }
@@ -1159,6 +1200,36 @@ impl RecordModel {
             &format!("{FIELD_NAME_TOKEN_KEY}{AUTOGENERATE_MODIFIER}"),
             &Value::String(String::new()),
         );
+    }
+
+    /// `Record.SetRandomPassword`.
+    ///
+    /// The generated password is set directly as a hash and the plain value is
+    /// cleared so the password field validators are skipped.
+    pub fn set_random_password(&mut self) -> String {
+        let pass = crate::ids::random_string(30);
+        if self
+            .set_if_field_exists(FIELD_NAME_PASSWORD, &Value::String(pass.clone()))
+            .is_some()
+        {
+            self.clear_password_plain();
+        }
+        self.refresh_token_key();
+        pass
+    }
+
+    /// Clears the plain password value, preserving the stored hash
+    /// (`skipPlainPasswordRecordValidators` in `apis/record_crud.go`).
+    pub fn clear_password_plain(&mut self) {
+        if let Some(FieldValue::Password { hash, .. }) = self.get_raw(FIELD_NAME_PASSWORD) {
+            self.set_raw(
+                FIELD_NAME_PASSWORD,
+                FieldValue::Password {
+                    hash,
+                    plain: String::new(),
+                },
+            );
+        }
     }
 
     /// `Record.PublicExport` (schema fields only).
@@ -1198,6 +1269,23 @@ impl RecordModel {
             out.remove(FIELD_NAME_TOKEN_KEY);
             if !visibility.ignore_email_visibility && !self.email_visibility() {
                 out.remove(FIELD_NAME_EMAIL);
+            }
+
+            if !self.is_new
+                && !self.original_token_key.is_empty()
+                && self.original_token_key != self.token_key()
+            {
+                let visible = visibility
+                    .custom
+                    .get(crate::fields::FIELD_NAME_TOKEN_KEY_CHANGED)
+                    .copied()
+                    .unwrap_or(true);
+                if visible {
+                    out.insert(
+                        crate::fields::FIELD_NAME_TOKEN_KEY_CHANGED.into(),
+                        Value::Bool(true),
+                    );
+                }
             }
         }
 
@@ -1329,6 +1417,13 @@ fn normalize_single(field: &Value, mut items: Vec<String>) -> Vec<String> {
 }
 
 /// `PasswordField` hashing (`bcrypt.GenerateFromPassword`, Go's `$2a$`).
+fn validate_bcrypt_password(hash: &str, plain: &str) -> bool {
+    if hash.is_empty() || plain.is_empty() {
+        return false;
+    }
+    bcrypt::verify(plain, hash).unwrap_or(false)
+}
+
 pub fn hash_password(plain: &str, cost: i64) -> String {
     let cost = if cost <= 0 {
         DEFAULT_BCRYPT_COST
@@ -1387,19 +1482,13 @@ pub fn validate_new_record_id_for_files(
     }
 
     if id.is_empty() {
-        return id_error(leaf(
-            "validation_missing_id",
-            "The record id is missing.",
-        ));
+        return id_error(leaf("validation_missing_id", "The record id is missing."));
     }
     let Some(id_field) = fields_of(collection)
         .iter()
         .find(|field| field_name(field) == FIELD_NAME_ID)
     else {
-        return id_error(leaf(
-            "validation_missing_id",
-            "The record id is missing.",
-        ));
+        return id_error(leaf("validation_missing_id", "The record id is missing."));
     };
     if field_type(id_field) != "text" {
         return id_error(leaf(
@@ -1433,7 +1522,7 @@ pub fn validate_new_record_id_for_files(
     }
 }
 
-fn validate_plain_text(field: &Value, value: &str) -> Option<Node> {
+pub fn validate_plain_text(field: &Value, value: &str) -> Option<Node> {
     let required = field_bool(field, "required") || field_bool(field, "primaryKey");
     if required && value.is_empty() {
         return Some(crate::validation::required());
@@ -1484,9 +1573,9 @@ fn validate_plain_text(field: &Value, value: &str) -> Option<Node> {
 
         if length <= 4 {
             for reserved in [
-                "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6",
-                "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
-                "LPT8", "LPT9",
+                "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+                "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
+                "LPT9",
             ] {
                 if value.eq_ignore_ascii_case(reserved) {
                     return Some(leaf_with_params(
@@ -1556,10 +1645,7 @@ fn validate_email(field: &Value, value: &FieldValue) -> Option<Node> {
         return None;
     }
     if !is_email(email) {
-        return Some(leaf(
-            "validation_is_email",
-            "must be a valid email address",
-        ));
+        return Some(leaf("validation_is_email", "must be a valid email address"));
     }
     let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
     if domain_not_allowed(field, domain) {
@@ -1639,7 +1725,10 @@ fn validate_date(field: &Value, value: &FieldValue) -> Option<Node> {
             if instant < threshold {
                 return Some(leaf_with_params(
                     "validation_min_greater_equal_than_required",
-                    format!("Must be no less than {}.", crate::fields::go_time_string(threshold)),
+                    format!(
+                        "Must be no less than {}.",
+                        crate::fields::go_time_string(threshold)
+                    ),
                     serde_json::json!({ "threshold": crate::fields::go_time_rfc3339(threshold) }),
                 ));
             }
@@ -1650,7 +1739,10 @@ fn validate_date(field: &Value, value: &FieldValue) -> Option<Node> {
             if instant > threshold {
                 return Some(leaf_with_params(
                     "validation_max_less_equal_than_required",
-                    format!("Must be no greater than {}.", crate::fields::go_time_string(threshold)),
+                    format!(
+                        "Must be no greater than {}.",
+                        crate::fields::go_time_string(threshold)
+                    ),
                     serde_json::json!({ "threshold": crate::fields::go_time_rfc3339(threshold) }),
                 ));
             }
@@ -1984,10 +2076,7 @@ mod tests {
         assert_eq!(record.get_json("title"), Value::String("123".into()));
         assert_eq!(record.get_json("num"), serde_json::json!(1.5));
         assert_eq!(record.get_json("flag"), Value::Bool(true));
-        assert_eq!(
-            record.get_json("many"),
-            serde_json::json!(["a", "b"])
-        );
+        assert_eq!(record.get_json("many"), serde_json::json!(["a", "b"]));
         assert_eq!(record.get_json("one"), Value::String("b".into()));
         assert_eq!(record.get_json("js"), serde_json::json!({"a": 1, "b": 2}));
         assert_eq!(
@@ -2007,10 +2096,9 @@ mod tests {
         record.load(&serde_json::from_str(r#"{"num":10,"many":["a","b"]}"#).unwrap());
         record.submit(&conn).unwrap();
 
-        let payload: Map<String, Value> = serde_json::from_str(
-            r#"{"num+":5,"num-":2,"many+":["b","c"],"one":["a","b"]}"#,
-        )
-        .unwrap();
+        let payload: Map<String, Value> =
+            serde_json::from_str(r#"{"num+":5,"num-":2,"many+":["b","c"],"one":["a","b"]}"#)
+                .unwrap();
         let resolved = record.replace_modifiers(&payload);
         record.load(&resolved);
         record.submit(&conn).unwrap();
@@ -2104,7 +2192,9 @@ mod tests {
         assert!(key.chars().all(|c| c.is_ascii_alphanumeric()));
         let id = random_string_by_regex("[a-z0-9]{15}").unwrap();
         assert_eq!(id.len(), 15);
-        assert!(id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+        assert!(id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
     }
 
     #[test]
@@ -2139,7 +2229,10 @@ mod tests {
         let json = record.to_api_json();
         assert!(json.get("password").is_none());
         assert!(json.get("tokenKey").is_none());
-        assert!(json.get("email").is_none(), "emailVisibility is false by default");
+        assert!(
+            json.get("email").is_none(),
+            "emailVisibility is false by default"
+        );
 
         let mut visibility = Visibility::default();
         visibility.ignore_email_visibility = true;
@@ -2170,5 +2263,127 @@ mod tests {
             record.db_export()["js"],
             rusqlite::types::Value::Text(go_quote(""))
         );
+    }
+
+    #[test]
+    fn token_key_changed_and_random_password_follow_v44() {
+        let conn = fresh();
+        let collection = Collection::find(&conn, "_superusers").unwrap().unwrap();
+
+        let mut created = RecordModel::new(&collection);
+        created.load(
+            &serde_json::from_str(
+                r#"{"email":"tk@example.com","password":"pass12345678","passwordConfirm":"pass12345678"}"#,
+            )
+            .unwrap(),
+        );
+        created.submit(&conn).unwrap();
+        assert!(created.to_api_json().get("tokenKeyChanged").is_none());
+
+        let mut loaded = RecordModel::find_by_id(&conn, &collection, created.id())
+            .unwrap()
+            .unwrap();
+        assert!(loaded.to_api_json().get("tokenKeyChanged").is_none());
+        let old_key = loaded.token_key();
+        let generated = loaded.set_random_password();
+        assert_eq!(generated.len(), 30);
+        assert_ne!(loaded.token_key(), old_key);
+        assert_eq!(loaded.token_key().len(), 50);
+        assert!(loaded.validate_password(&generated));
+        assert!(!loaded.validate_password("pass12345678"));
+        // The plain value is cleared so plain password validators are skipped.
+        assert_eq!(loaded.get_json("password"), Value::String(String::new()));
+        loaded.grant_access(AccessLevel::Manager);
+        loaded.submit(&conn).unwrap();
+
+        let json = loaded.to_api_json();
+        assert_eq!(
+            json.get("tokenKeyChanged"),
+            Some(&Value::Bool(true)),
+            "tokenKeyChanged must be exported after a token key rotation"
+        );
+        let mut hidden = Visibility::default();
+        hidden.custom.insert("tokenKeyChanged".to_string(), false);
+        assert!(loaded
+            .to_api_json_with(&hidden)
+            .get("tokenKeyChanged")
+            .is_none());
+        let mut shown = Visibility::default();
+        shown.custom.insert("tokenKeyChanged".to_string(), true);
+        assert_eq!(
+            loaded.to_api_json_with(&shown).get("tokenKeyChanged"),
+            Some(&Value::Bool(true))
+        );
+        // A reload drops back to the stored snapshot and no longer reports a change.
+        let reloaded = RecordModel::find_by_id(&conn, &collection, created.id())
+            .unwrap()
+            .unwrap();
+        assert!(reloaded.to_api_json().get("tokenKeyChanged").is_none());
+    }
+
+    #[test]
+    fn verified_upgrade_deletes_external_auths_and_refreshes_token_key_only_when_needed() {
+        let conn = fresh();
+        let collection = Collection::find(&conn, "_superusers").unwrap().unwrap();
+        let now = crate::fields::now_date_time();
+
+        let mut with_links = RecordModel::new(&collection);
+        with_links.load(
+            &serde_json::from_str(
+                r#"{"email":"link@example.com","password":"pass12345678","passwordConfirm":"pass12345678"}"#,
+            )
+            .unwrap(),
+        );
+        with_links.submit(&conn).unwrap();
+        for (id, provider) in [("ea1", "google"), ("ea2", "github")] {
+            conn.execute(
+                "INSERT INTO `_externalAuths` (`id`, `collectionRef`, `recordRef`, `provider`, `providerId`, `created`, `updated`)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                rusqlite::params![id, collection.id, with_links.id(), provider, format!("{provider}-id"), now],
+            )
+            .unwrap();
+        }
+
+        let mut without_links = RecordModel::new(&collection);
+        without_links.load(
+            &serde_json::from_str(
+                r#"{"email":"plain@example.com","password":"pass12345678","passwordConfirm":"pass12345678"}"#,
+            )
+            .unwrap(),
+        );
+        without_links.submit(&conn).unwrap();
+        let plain_key = without_links.token_key();
+
+        let mut loaded = RecordModel::find_by_id(&conn, &collection, with_links.id())
+            .unwrap()
+            .unwrap();
+        let old_key = loaded.token_key();
+        loaded.grant_access(AccessLevel::Manager);
+        loaded.set_verified(true);
+        loaded.submit(&conn).unwrap();
+
+        assert_ne!(loaded.token_key(), old_key);
+        assert_eq!(
+            loaded.to_api_json().get("tokenKeyChanged"),
+            Some(&Value::Bool(true))
+        );
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM `_externalAuths` WHERE collectionRef = ?1 AND recordRef = ?2",
+                rusqlite::params![collection.id, with_links.id()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0, "verified upgrade must remove prelinked external auths");
+
+        // Without external auth rows the token key is left untouched.
+        let mut loaded = RecordModel::find_by_id(&conn, &collection, without_links.id())
+            .unwrap()
+            .unwrap();
+        loaded.grant_access(AccessLevel::Manager);
+        loaded.set_verified(true);
+        loaded.submit(&conn).unwrap();
+        assert_eq!(loaded.token_key(), plain_key);
+        assert!(loaded.to_api_json().get("tokenKeyChanged").is_none());
     }
 }

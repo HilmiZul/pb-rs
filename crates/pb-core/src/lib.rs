@@ -1,7 +1,7 @@
 //! Core of the PocketBase-compatible Rust server.
 //!
 //! Everything here is driven by facts extracted from the reference binary
-//! (v0.43.3, commit 4149fda8) and verified by the differential harness.
+//! (v0.44.0, commit 150266e5) and verified by the differential harness.
 
 /// Re-exported so downstream crates do not need to depend on `rusqlite`
 /// directly (and always share the same version/features).
@@ -16,6 +16,7 @@ pub mod fexpr;
 pub mod fields;
 pub mod go_json;
 pub mod ids;
+pub mod inflector;
 pub mod migrations;
 pub mod record_delete;
 pub mod record_upsert;
@@ -32,7 +33,7 @@ pub mod view;
 
 /// API version reported to clients. Must match the oracle, because the admin UI
 /// and SDKs gate features on it.
-pub const VERSION: &str = "0.43.3";
+pub const VERSION: &str = "0.44.0";
 
 /// The PocketBase data directory layout (relative to `--dir`).
 pub const DATA_DB: &str = "data.db";

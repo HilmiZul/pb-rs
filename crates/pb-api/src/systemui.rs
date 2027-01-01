@@ -97,10 +97,19 @@ pub fn render_oauth2_redirect_confirm(
     redirect_ip: &str,
     connection_ip: &str,
 ) -> String {
+    let main_content = if connection_ip.is_empty() || connection_ip == redirect_ip {
+        "        \n            <p>The host that initiated the authentication differs from the redirect.</p>\n            <p><strong>If you don't trust the origin of the request, please cancel the authentication.</strong></p>\n        \n"
+            .to_string()
+    } else {
+        format!(
+            "        \n            <p>We need an extra confirmation to ensure that it was you who initiated the request.</p>\n            <p>The client IP (<strong>{}</strong>) that started the authentication is different from the one that was just authorized (<strong>{}</strong>).</p>\n            <p><strong>If you don't recognize the above IP addresses, please cancel the authentication.</strong></p>\n        \n",
+            escape(connection_ip),
+            escape(redirect_ip)
+        )
+    };
     let body = format!(
-        "\n<div class=\"wrapper p-base txt-center\">\n    <h3>Confirm authentication</h3>\n\n    <main class=\"m-t-base txt-lg\">\n        <p>We need an extra confirmation to ensure that it was you who initiated the request.</p>\n        <p>The client IP (<strong>{}</strong>) that started the authentication is different from the one that was just authorized (<strong>{}</strong>).</p>\n        <p><strong>If you don't recognize the above IP addresses, please cancel the authentication.</strong></p>\n    </main>\n\n    <form action=\"/api/oauth2-redirect/confirm\" method=\"POST\" class=\"wrapper sm m-t-base\">\n        <input type=\"hidden\" name=\"state\" value=\"{}\">\n        <div><button type=\"submit\" name=\"key\" value=\"{}\" class=\"btn lg block\">Confirm authentication</button></div>\n        <br>\n        <div><button type=\"submit\" class=\"btn lg block transparent danger\">Cancel authentication</button></div>\n    </nav>\n</div>\n",
-        escape(connection_ip),
-        escape(redirect_ip),
+        "\n<div class=\"wrapper p-base txt-center\">\n    <h3>Confirm authentication</h3>\n\n    <main class=\"m-t-base txt-lg\">\n{}    </main>\n\n    <form action=\"/api/oauth2-redirect/confirm\" method=\"POST\" class=\"wrapper sm m-t-base\">\n        <input type=\"hidden\" name=\"state\" value=\"{}\">\n        <div class=\"grid\">\n            <div class=\"col-sm-6\">\n                <button type=\"submit\" class=\"btn lg block outline danger\">Cancel authentication</button>\n            </div>\n            <div class=\"col-sm-6\">\n                <button type=\"submit\" name=\"key\" value=\"{}\" class=\"btn lg block\">Confirm authentication</button>\n            </div>\n        </div>\n    </nav>\n</div>\n",
+        main_content,
         escape(state),
         escape(key)
     );
@@ -139,6 +148,66 @@ mod tests {
         assert!(html.contains("value=\"k&#34;ey\""));
         assert!(html.contains("</nav>"));
         assert!(!html.contains("</form>"));
+    }
+
+    #[test]
+    fn pages_match_v044_templates_byte_for_byte() {
+        let _guard = TEST_LOCK.lock().unwrap();
+
+        let layout_head = |title: &str, css: Option<&str>| match css {
+            Some(href) => format!(
+                "<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n    <title>{title}</title>\n\n    \n    \n    <link rel=\"stylesheet\" type=\"text/css\" href=\"{href}\">\n    \n</head>\n<body>\n    \n"
+            ),
+            None => format!(
+                "<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n    <title>{title}</title>\n\n    \n    \n</head>\n<body>\n    \n"
+            ),
+        };
+        let layout_tail = "\n\n</body>\n</html>\n";
+
+        // Failure + success pages without the UI stylesheet.
+        set_index_css(None);
+        let failure = render_oauth2_redirect_failure();
+        let expected_failure = format!(
+            "{}<div class=\"wrapper p-base txt-center\">\n    <h3>Authentication failed</h3>\n    <main class=\"m-t-base txt-lg\">\n        <p>You can close this window and go back to the app to try again.</p>\n    </main>\n    <script>window.close()</script>\n</div>{}",
+            layout_head("Authentication failed", None),
+            layout_tail
+        );
+        assert_eq!(failure, expected_failure);
+
+        let success = render_oauth2_redirect_success();
+        let expected_success = format!(
+            "{}<div class=\"wrapper p-base txt-center\">\n    <h3>Authentication completed</h3>\n    <main class=\"m-t-base txt-lg\">\n        <p>You can close this window and go back to the app.</p>\n    </main>\n    <script>window.close()</script>\n</div>{}",
+            layout_head("Authentication completed", None),
+            layout_tail
+        );
+        assert_eq!(success, expected_success);
+
+        // Confirm page: no connection IP -> host branch.
+        let confirm_host = render_oauth2_redirect_confirm("a&b", "k\"ey", "1.2.3.4", "");
+        let expected_host = format!(
+            "{}<div class=\"wrapper p-base txt-center\">\n    <h3>Confirm authentication</h3>\n\n    <main class=\"m-t-base txt-lg\">\n        \n            <p>The host that initiated the authentication differs from the redirect.</p>\n            <p><strong>If you don't trust the origin of the request, please cancel the authentication.</strong></p>\n        \n    </main>\n\n    <form action=\"/api/oauth2-redirect/confirm\" method=\"POST\" class=\"wrapper sm m-t-base\">\n        <input type=\"hidden\" name=\"state\" value=\"a&amp;b\">\n        <div class=\"grid\">\n            <div class=\"col-sm-6\">\n                <button type=\"submit\" class=\"btn lg block outline danger\">Cancel authentication</button>\n            </div>\n            <div class=\"col-sm-6\">\n                <button type=\"submit\" name=\"key\" value=\"k&#34;ey\" class=\"btn lg block\">Confirm authentication</button>\n            </div>\n        </div>\n    </nav>\n</div>{}",
+            layout_head("Confirm authentication", None),
+            layout_tail
+        );
+        assert_eq!(confirm_host, expected_host);
+
+        // Confirm page: equal connection IP also takes the host branch.
+        assert_eq!(
+            render_oauth2_redirect_confirm("s", "k", "1.2.3.4", "1.2.3.4"),
+            render_oauth2_redirect_confirm("s", "k", "1.2.3.4", "")
+        );
+
+        // Confirm page: differing connection IP takes the IP branch, with CSS.
+        set_index_css(Some("/_/assets/index-CGa3_j8g.css".to_string()));
+        let confirm_ip = render_oauth2_redirect_confirm("s", "k", "1.2.3.4", "5.6.7.8");
+        let expected_ip = format!(
+            "{}<div class=\"wrapper p-base txt-center\">\n    <h3>Confirm authentication</h3>\n\n    <main class=\"m-t-base txt-lg\">\n        \n            <p>We need an extra confirmation to ensure that it was you who initiated the request.</p>\n            <p>The client IP (<strong>5.6.7.8</strong>) that started the authentication is different from the one that was just authorized (<strong>1.2.3.4</strong>).</p>\n            <p><strong>If you don't recognize the above IP addresses, please cancel the authentication.</strong></p>\n        \n    </main>\n\n    <form action=\"/api/oauth2-redirect/confirm\" method=\"POST\" class=\"wrapper sm m-t-base\">\n        <input type=\"hidden\" name=\"state\" value=\"s\">\n        <div class=\"grid\">\n            <div class=\"col-sm-6\">\n                <button type=\"submit\" class=\"btn lg block outline danger\">Cancel authentication</button>\n            </div>\n            <div class=\"col-sm-6\">\n                <button type=\"submit\" name=\"key\" value=\"k\" class=\"btn lg block\">Confirm authentication</button>\n            </div>\n        </div>\n    </nav>\n</div>{}",
+            layout_head("Confirm authentication", Some("/_/assets/index-CGa3_j8g.css")),
+            layout_tail
+        );
+        assert_eq!(confirm_ip, expected_ip);
+
+        set_index_css(None);
     }
 
     #[test]

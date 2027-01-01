@@ -14,6 +14,10 @@ use tokio::sync::mpsc;
 /// "all in one" flow.
 pub const OAUTH2_SUBSCRIPTION_TOPIC: &str = "@oauth2";
 
+/// `oauth2RequireConfirmationStoreKey`: client store flag set when an OAuth2
+/// subscription is made from a cross-site browser context.
+pub const OAUTH2_REQUIRE_CONFIRMATION_KEY: &str = "@oauth2RequireConfirmation";
+
 /// A single SSE message (`subscriptions.Message`).
 #[derive(Clone, Debug)]
 pub struct Event {
@@ -99,9 +103,7 @@ impl Broker {
     /// `(ip, auth)` of an existing client.
     pub fn client_state(&self, id: &str) -> Option<(String, Option<(String, String)>)> {
         let clients = self.clients.lock().ok()?;
-        clients
-            .get(id)
-            .map(|c| (c.ip.clone(), c.auth.clone()))
+        clients.get(id).map(|c| (c.ip.clone(), c.auth.clone()))
     }
 
     /// Stores an arbitrary client-scoped value (used for pending OAuth2
@@ -123,6 +125,19 @@ impl Broker {
         clients.get(id).and_then(|c| c.store.get(key).cloned())
     }
 
+    /// Removes a client-scoped value (`Client.Unset`). Returns `false` when the
+    /// client id is unknown.
+    pub fn unset_client_value(&self, id: &str, key: &str) -> bool {
+        let Ok(mut clients) = self.clients.lock() else {
+            return false;
+        };
+        let Some(client) = clients.get_mut(id) else {
+            return false;
+        };
+        client.store.remove(key);
+        true
+    }
+
     pub fn subscriptions(&self, id: &str) -> Option<Vec<String>> {
         let clients = self.clients.lock().ok()?;
         clients.get(id).map(|c| c.subscriptions.clone())
@@ -137,7 +152,9 @@ impl Broker {
     pub fn unsubscribe(&self, id: &str, topic: &str) {
         if let Ok(mut clients) = self.clients.lock() {
             if let Some(client) = clients.get_mut(id) {
-                client.subscriptions.retain(|s| subscription_topic(s) != topic);
+                client
+                    .subscriptions
+                    .retain(|s| subscription_topic(s) != topic);
             }
         }
     }
@@ -253,7 +270,12 @@ pub fn subscription_options(raw: &str) -> SubscriptionOptions {
 /// Returns `Some(specific)` when `topic` targets the given record:
 /// `specific = true` for `collection/recordId`, `false` for
 /// `collection`/`collection/*` (list topics).
-pub fn topic_matches(topic: &str, collection_id: &str, collection_name: &str, record_id: &str) -> Option<bool> {
+pub fn topic_matches(
+    topic: &str,
+    collection_id: &str,
+    collection_name: &str,
+    record_id: &str,
+) -> Option<bool> {
     let base = subscription_topic(topic);
     if base == collection_id || base == collection_name {
         return Some(false);
@@ -290,6 +312,29 @@ mod tests {
         assert!(subscription_options("posts/*?options=nope")
             .query
             .is_empty());
+    }
+
+    #[test]
+    fn client_values_roundtrip_and_unset() {
+        let broker = broker();
+        let id = format!("store-{}", pb_core::ids::random_string(10));
+        let _rx = broker.register(&id, "127.0.0.1");
+        assert!(broker.set_client_value(&id, OAUTH2_REQUIRE_CONFIRMATION_KEY, "true".into()));
+        assert_eq!(
+            broker
+                .get_client_value(&id, OAUTH2_REQUIRE_CONFIRMATION_KEY)
+                .as_deref(),
+            Some("true")
+        );
+        assert!(broker.unset_client_value(&id, OAUTH2_REQUIRE_CONFIRMATION_KEY));
+        assert_eq!(
+            broker.get_client_value(&id, OAUTH2_REQUIRE_CONFIRMATION_KEY),
+            None
+        );
+        // Unknown clients are rejected without panicking.
+        assert!(!broker.set_client_value("missing-client", "k", "v".into()));
+        assert!(!broker.unset_client_value("missing-client", "k"));
+        broker.unregister(&id);
     }
 
     #[test]

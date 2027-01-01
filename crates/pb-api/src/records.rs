@@ -5,7 +5,6 @@
 //! later milestones.
 
 use axum::body::Bytes;
-use std::sync::OnceLock;
 use axum::extract::{ConnectInfo, OriginalUri, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::Json;
@@ -14,6 +13,7 @@ use pb_core::records::Record;
 use pb_core::search;
 use pb_core::tokens::{self, RecordClaims};
 use serde_json::{json, Map, Value};
+use std::sync::OnceLock;
 
 use crate::auth::{load_auth, AuthContext, Db};
 use crate::error::{validation_length, validation_required, ApiError};
@@ -22,7 +22,10 @@ pub static DATA_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 pub static AUX_DB: OnceLock<crate::auth::Db> = OnceLock::new();
 
 /// `findAuthCollection`: 404 when the collection is missing or not an auth one.
-fn find_auth_collection(conn: &rusqlite::Connection, id_or_name: &str) -> Result<Collection, ApiError> {
+fn find_auth_collection(
+    conn: &rusqlite::Connection,
+    id_or_name: &str,
+) -> Result<Collection, ApiError> {
     match Collection::find(conn, id_or_name)
         .map_err(|e| ApiError::internal(format!("failed to load collection: {e}")))?
     {
@@ -31,7 +34,8 @@ fn find_auth_collection(conn: &rusqlite::Connection, id_or_name: &str) -> Result
             "Missing or invalid auth collection context.",
         )),
         None => Err(
-            ApiError::not_found("Missing or invalid collection context.").with_raw_data(json!("sql: no rows in result set")),
+            ApiError::not_found("Missing or invalid collection context.")
+                .with_raw_data(json!("sql: no rows in result set")),
         ),
     }
 }
@@ -104,14 +108,20 @@ pub async fn methods(
         vec![]
     };
 
-    let otp = collection.options.get("otp").cloned().unwrap_or_else(|| json!({}));
-    let mfa = collection.options.get("mfa").cloned().unwrap_or_else(|| json!({}));
+    let otp = collection
+        .options
+        .get("otp")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let mfa = collection
+        .options
+        .get("mfa")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let otp_enabled = otp.get("enabled").and_then(Value::as_bool).unwrap_or(false);
     let mfa_enabled = mfa.get("enabled").and_then(Value::as_bool).unwrap_or(false);
 
-    let has_email = identity_fields
-        .iter()
-        .any(|f| f.as_str() == Some("email"));
+    let has_email = identity_fields.iter().any(|f| f.as_str() == Some("email"));
     let has_username = identity_fields
         .iter()
         .any(|f| f.as_str() == Some("username"));
@@ -141,10 +151,7 @@ pub async fn methods(
 }
 
 /// `POST /api/collections/{collection}/request-otp`
-pub async fn file_token(
-    State(db): State<Db>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn file_token(State(db): State<Db>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     // `file.go` binds `RequireAuth()` on this route, so a missing/unknown token
     // uses the standard record-auth message (not the global one).
     let auth = crate::auth::load_auth(&db, &headers).ok_or_else(|| {
@@ -160,7 +167,10 @@ pub async fn file_token(
             new_email: None,
             exp: 0,
         },
-        &pb_core::tokens::signing_key(auth.record.token_key(), auth.collection.token_secret("fileToken").unwrap_or("")),
+        &pb_core::tokens::signing_key(
+            auth.record.token_key(),
+            auth.collection.token_secret("fileToken").unwrap_or(""),
+        ),
         auth.collection.token_duration("fileToken"),
     )
     .map_err(|e| ApiError::internal(format!("Failed to generate file token: {e}")))?;
@@ -181,7 +191,9 @@ fn is_protected_file(collection: &Collection, record: &Record, filename: &str) -
             continue;
         }
         let name = pb_core::fields::field_name(field);
-        let Some(val) = api.get(name) else { continue; };
+        let Some(val) = api.get(name) else {
+            continue;
+        };
         let contains = match val {
             Value::String(s) => s == filename,
             Value::Array(arr) => arr.iter().any(|v| v.as_str() == Some(filename)),
@@ -271,9 +283,7 @@ fn content_type_for(name: &str) -> &'static str {
         "js" | "mjs" => "text/javascript",
         // Common text/data files that the oracle's mimetype detector maps
         // consistently from their bytes.
-        "txt" | "log" | "md" | "ini" | "toml" | "yaml" | "yml" => {
-            "text/plain; charset=utf-8"
-        }
+        "txt" | "log" | "md" | "ini" | "toml" | "yaml" | "yml" => "text/plain; charset=utf-8",
         "csv" => "text/csv",
         "json" => "application/json",
         "html" | "htm" => "text/html; charset=utf-8",
@@ -314,13 +324,21 @@ pub async fn file_download(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::http::header;
-    let conn = db.lock().map_err(|_| ApiError::internal("database lock poisoned"))?;
+    let conn = db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
     let collection = Collection::find(&conn, &collection_name)
         .map_err(|e| ApiError::internal(e.to_string()))?
-        .ok_or_else(|| ApiError::not_found("The requested resource wasn't found.").with_raw_data(json!("sql: no rows in result set")))?;
+        .ok_or_else(|| {
+            ApiError::not_found("The requested resource wasn't found.")
+                .with_raw_data(json!("sql: no rows in result set"))
+        })?;
     let record = Record::find_by_id(&conn, &collection, &record_id)
         .map_err(|e| ApiError::internal(e.to_string()))?
-        .ok_or_else(|| ApiError::not_found("The requested resource wasn't found.").with_raw_data(json!("sql: no rows in result set")))?;
+        .ok_or_else(|| {
+            ApiError::not_found("The requested resource wasn't found.")
+                .with_raw_data(json!("sql: no rows in result set"))
+        })?;
 
     // Protected file access check (mirrors oracle).
     let protected = is_protected_file(&collection, &record, &filename);
@@ -331,9 +349,13 @@ pub async fn file_download(
         let auth_record = if token.is_empty() {
             None
         } else {
-            pb_core::records::Record::find_auth_record_by_token(&conn, &token, &[pb_core::tokens::TYPE_FILE])
-                .ok()
-                .flatten()
+            pb_core::records::Record::find_auth_record_by_token(
+                &conn,
+                &token,
+                &[pb_core::tokens::TYPE_FILE],
+            )
+            .ok()
+            .flatten()
         };
         // superuser IP whitelist
         let auth_record = if let Some(ar) = auth_record {
@@ -624,7 +646,10 @@ pub async fn auth_with_otp(
     }
 
     // expiry check
-    let duration = otp_config.get("duration").and_then(Value::as_i64).unwrap_or(0);
+    let duration = otp_config
+        .get("duration")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     let expired: i64 = conn
         .query_row(
             "SELECT CASE WHEN datetime(created, '+' || ?2 || ' seconds') < datetime('now') THEN 1 ELSE 0 END FROM _otps WHERE id = ?1",
@@ -659,7 +684,11 @@ pub async fn auth_with_otp(
     let mfa_id_req = query
         .get("mfaId")
         .cloned()
-        .or_else(|| form.get("mfaId").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            form.get("mfaId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_default();
     match check_mfa(&conn, &collection, &record, "otp", &mfa_id_req)? {
         Some(mfa_id) => {
@@ -739,7 +768,10 @@ pub async fn confirm_password_reset(
     let form = parse_json_body(&body)?;
     let token = form.get("token").and_then(Value::as_str).unwrap_or("");
     let password = form.get("password").and_then(Value::as_str).unwrap_or("");
-    let password_confirm = form.get("passwordConfirm").and_then(Value::as_str).unwrap_or("");
+    let password_confirm = form
+        .get("passwordConfirm")
+        .and_then(Value::as_str)
+        .unwrap_or("");
 
     let mut errors = Map::new();
     if token.is_empty() {
@@ -760,7 +792,8 @@ pub async fn confirm_password_reset(
     }
     let mut token_record: Option<pb_core::records::Record> = None;
     if !token.is_empty() {
-        match pb_core::records::Record::find_auth_record_by_token(&conn, token, &["passwordReset"]) {
+        match pb_core::records::Record::find_auth_record_by_token(&conn, token, &["passwordReset"])
+        {
             Ok(Some(r)) => {
                 if r.collection.id != collection.id {
                     errors.insert(
@@ -787,13 +820,17 @@ pub async fn confirm_password_reset(
         .ok_or_else(|| ApiError::bad_request("Invalid or expired password reset token."))?;
     let hash = pb_core::record_upsert::hash_password(password, 10);
 
-    let mut new_verified = record.to_api_json().get("verified").and_then(Value::as_bool).unwrap_or(false);
+    let mut new_verified = record
+        .to_api_json()
+        .get("verified")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if !new_verified {
         if let Ok(claims) = pb_core::tokens::parse_unverified(token) {
             if let Some(email_claim) = claims.email {
-    let rec_email = record.to_api_json();
-    let rec_email = rec_email.get("email").and_then(Value::as_str).unwrap_or("");
-    if rec_email == email_claim {
+                let rec_email = record.to_api_json();
+                let rec_email = rec_email.get("email").and_then(Value::as_str).unwrap_or("");
+                if rec_email == email_claim {
                     new_verified = true;
                 }
             }
@@ -847,7 +884,12 @@ pub async fn request_verification(
     }
 
     let record = record.unwrap();
-    if record.to_api_json().get("verified").and_then(Value::as_bool).unwrap_or(false) {
+    if record
+        .to_api_json()
+        .get("verified")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         return Ok(StatusCode::NO_CONTENT);
     }
 
@@ -882,14 +924,21 @@ pub async fn confirm_verification(
     } else {
         // checkToken logic
         let claims = pb_core::tokens::parse_unverified(token).ok();
-        let email_claim = claims.as_ref().and_then(|c| c.email.clone()).unwrap_or_default();
+        let email_claim = claims
+            .as_ref()
+            .and_then(|c| c.email.clone())
+            .unwrap_or_default();
         if email_claim.is_empty() {
             errors.insert(
                 "token".into(),
                 json!({"code": "validation_invalid_token_claims", "message": "Missing email token claim."}),
             );
         } else {
-            match pb_core::records::Record::find_auth_record_by_token(&conn, token, &["verification"]) {
+            match pb_core::records::Record::find_auth_record_by_token(
+                &conn,
+                token,
+                &["verification"],
+            ) {
                 Ok(Some(r)) => {
                     if r.collection.id != collection.id {
                         errors.insert(
@@ -920,14 +969,24 @@ pub async fn confirm_verification(
         return Err(ApiError::validation(Value::Object(errors)));
     }
 
-    let record = pb_core::records::Record::find_auth_record_by_token(&conn, token, &["verification"])
-        .map_err(|_| ApiError::bad_request("Invalid or expired verification token."))?
-        .ok_or_else(|| ApiError::bad_request("Invalid or expired verification token."))?;
+    let record =
+        pb_core::records::Record::find_auth_record_by_token(&conn, token, &["verification"])
+            .map_err(|_| ApiError::bad_request("Invalid or expired verification token."))?
+            .ok_or_else(|| ApiError::bad_request("Invalid or expired verification token."))?;
 
-    let was_verified = record.to_api_json().get("verified").and_then(Value::as_bool).unwrap_or(false);
+    let was_verified = record
+        .to_api_json()
+        .get("verified")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     if !was_verified {
-        let hash = record.to_api_json().get("password").and_then(Value::as_str).unwrap_or("").to_string();
+        let hash = record
+            .to_api_json()
+            .get("password")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         // set verified=true; password unchanged (unless password auth disabled, then random password)
         let password_auth_enabled = collection
             .options
@@ -959,8 +1018,10 @@ pub async fn request_email_change(
     Path(id_or_name): Path<String>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let auth: crate::auth::AuthContext = crate::auth::load_auth(&db, &headers)
-        .ok_or_else(|| ApiError::unauthorized("The request requires valid record authorization token."))?;
+    let auth: crate::auth::AuthContext =
+        crate::auth::load_auth(&db, &headers).ok_or_else(|| {
+            ApiError::unauthorized("The request requires valid record authorization token.")
+        })?;
 
     let conn = db
         .lock()
@@ -1032,7 +1093,9 @@ pub async fn confirm_email_change(
     if token.is_empty() {
         token_error = Some(validation_required());
     } else if new_email.is_empty() {
-        token_error = Some(json!({"code": "validation_invalid_token_payload", "message": "Invalid token payload - newEmail must be set."}));
+        token_error = Some(
+            json!({"code": "validation_invalid_token_payload", "message": "Invalid token payload - newEmail must be set."}),
+        );
     } else {
         match pb_core::records::Record::find_auth_record_by_token(&conn, token, &["emailChange"]) {
             Ok(Some(rec)) if rec.collection.id == collection.id => {
@@ -1040,16 +1103,22 @@ pub async fn confirm_email_change(
                     .map_err(|e| ApiError::internal(format!("failed to load record: {e}")))?
                     .is_some();
                 if duplicate {
-                    token_error = Some(json!({"code": "validation_invalid_token_email", "message": "The new email address is invalid."}));
+                    token_error = Some(
+                        json!({"code": "validation_invalid_token_email", "message": "The new email address is invalid."}),
+                    );
                 } else {
                     record = Some(rec);
                 }
             }
             Ok(Some(_)) => {
-                token_error = Some(json!({"code": "validation_token_collection_mismatch", "message": "The provided token is for different auth collection."}));
+                token_error = Some(
+                    json!({"code": "validation_token_collection_mismatch", "message": "The provided token is for different auth collection."}),
+                );
             }
             _ => {
-                token_error = Some(json!({"code": "validation_invalid_token", "message": "Invalid or expired token."}));
+                token_error = Some(
+                    json!({"code": "validation_invalid_token", "message": "Invalid or expired token."}),
+                );
             }
         }
     }
@@ -1075,7 +1144,12 @@ pub async fn confirm_email_change(
     let record = record.ok_or_else(|| ApiError::bad_request("Invalid or expired token."))?;
 
     // update record
-    let hash_check = record.to_api_json().get("password").and_then(Value::as_str).unwrap_or("").to_string();
+    let hash_check = record
+        .to_api_json()
+        .get("password")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let _ = hash_check;
     conn.execute(
         &format!(
@@ -1089,37 +1163,646 @@ pub async fn confirm_email_change(
     Ok(StatusCode::NO_CONTENT)
 }
 
+struct OAuth2UserInfo {
+    id: String,
+    email: String,
+    name: String,
+    username: String,
+    avatar_url: String,
+    raw: Value,
+    expiry: String,
+    access_token: String,
+    refresh_token: String,
+}
+
+fn oauth2_json_string(value: &Value, keys: &[&str]) -> String {
+    for key in keys {
+        match value.get(*key) {
+            Some(Value::String(text)) => return text.clone(),
+            Some(Value::Number(number)) => return number.to_string(),
+            Some(Value::Bool(flag)) => return flag.to_string(),
+            _ => {}
+        }
+    }
+    String::new()
+}
+
+fn oauth2_avatar_url(value: &Value) -> String {
+    for key in ["avatarURL", "avatar_url", "avatar"] {
+        if let Some(text) = value.get(key).and_then(Value::as_str) {
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+    }
+    if let Some(picture) = value.get("picture") {
+        if let Some(text) = picture.as_str() {
+            return text.to_string();
+        }
+        if let Some(text) = picture
+            .get("data")
+            .and_then(|data| data.get("url"))
+            .and_then(Value::as_str)
+        {
+            return text.to_string();
+        }
+    }
+    String::new()
+}
+
+fn oauth2_username(provider: &str, raw: &Value, display_name: &str) -> String {
+    // v0.44.0 normalizes providers without an explicit username field.
+    if matches!(
+        provider,
+        "apple"
+            | "box"
+            | "facebook"
+            | "google"
+            | "lark"
+            | "livechat"
+            | "microsoft"
+            | "monday"
+            | "notion"
+            | "planningcenter"
+            | "spotify"
+    ) {
+        return pb_core::inflector::slugify(display_name, "");
+    }
+    oauth2_json_string(
+        raw,
+        &[
+            "username",
+            "login",
+            "preferred_username",
+            "nickname",
+            "displayName",
+        ],
+    )
+}
+
+fn oauth2_expiry_string(token: &Value) -> String {
+    let seconds = match token.get("expires_in") {
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|f| f as i64)),
+        Some(Value::String(text)) => text.parse::<i64>().ok(),
+        _ => None,
+    };
+    let Some(seconds) = seconds else {
+        return String::new();
+    };
+    if seconds <= 0 {
+        return String::new();
+    }
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let now = elapsed.as_secs() as i64;
+    let millis = elapsed.subsec_millis();
+    let target = now.saturating_add(seconds);
+    let days = target.div_euclid(86_400);
+    let rem = target.rem_euclid(86_400);
+    let (year, month, day) = civil_from_unix_days(days);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+fn civil_from_unix_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+/// `oldCanAssignUsername` (pre v0.23 compatibility checks in the OAuth2 flow).
+fn old_can_assign_username(
+    conn: &rusqlite::Connection,
+    collection: &Collection,
+    username: &str,
+) -> bool {
+    let mapped = collection
+        .options
+        .get("oauth2")
+        .and_then(|config| config.get("mappedFields"))
+        .and_then(|mapped| mapped.get("username"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if mapped.is_empty() {
+        return false;
+    }
+    let fields = collection.field_list();
+    let Some(field) = fields
+        .items()
+        .iter()
+        .find(|field| pb_core::fields::field_name(field) == mapped)
+    else {
+        return false;
+    };
+    if pb_core::fields::field_type(field) == "text"
+        && pb_core::record_upsert::validate_plain_text(field, username).is_some()
+    {
+        return false;
+    }
+
+    let indexes = collection.index_list();
+    if let Some(index) = pb_core::schema_sync::find_single_column_unique_index(&indexes, mapped) {
+        let column = pb_core::inflector::columnify(mapped);
+        let nocase = index
+            .columns
+            .first()
+            .map(|col| col.collate.eq_ignore_ascii_case("nocase"))
+            .unwrap_or(false);
+        let sql = if nocase {
+            format!(
+                "SELECT (1) FROM {} WHERE {} = ?1 COLLATE NOCASE LIMIT 1",
+                pb_core::records::quote_ident(&collection.name),
+                pb_core::records::quote_ident(&column)
+            )
+        } else {
+            format!(
+                "SELECT (1) FROM {} WHERE {} = ?1 LIMIT 1",
+                pb_core::records::quote_ident(&collection.name),
+                pb_core::records::quote_ident(&column)
+            )
+        };
+        if conn.query_row(&sql, [username], |_| Ok(())).is_ok() {
+            return false;
+        }
+    }
+    true
+}
+
+fn insert_oauth2_external_auth(
+    conn: &rusqlite::Connection,
+    collection_id: &str,
+    record_id: &str,
+    provider: &str,
+    provider_id: &str,
+) -> Result<(), ApiError> {
+    let id = pb_core::ids::default_random_id();
+    let now = pb_core::fields::now_date_time();
+    conn.execute(
+        "INSERT INTO `_externalAuths` (`id`, `collectionRef`, `recordRef`, `provider`, `providerId`, `created`, `updated`)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        rusqlite::params![id, collection_id, record_id, provider, provider_id, now],
+    )
+    .map(|_| ())
+    .map_err(|_| ApiError::bad_request("Failed to authenticate."))
+}
+
+fn auth_token_for_record_model(
+    collection: &Collection,
+    record: &RecordModel,
+    refreshable: bool,
+) -> Result<String, ApiError> {
+    let secret = collection
+        .token_secret("authToken")
+        .ok_or_else(|| ApiError::internal("Failed to create auth token."))?;
+    let key = tokens::signing_key(&record.token_key(), secret);
+    let duration = collection.token_duration("authToken");
+    tokens::new_jwt(
+        &RecordClaims::auth(record.id(), &collection.id, refreshable),
+        &key,
+        duration,
+    )
+    .map_err(|e| ApiError::internal(format!("Failed to create auth token: {e}")))
+}
+
+/// The internal `POST /api/collections/{collection}/records` pipeline used by
+/// OAuth2 sign-ups (`sendOAuth2RecordCreateRequest`, context `oauth2`).
+fn oauth2_create_record(
+    conn: &rusqlite::Connection,
+    collection: &Collection,
+    auth: Option<AuthContext>,
+    headers: &HeaderMap,
+    payload: Map<String, Value>,
+    uri_path: &str,
+) -> Result<RecordModel, ApiError> {
+    let mut request = RequestInfo::new(auth, payload, HashMap::new(), headers, "POST");
+    request.context = "oauth2".to_string();
+    let is_superuser = request.is_superuser();
+    if !is_superuser && collection.create_rule.is_none() {
+        return Err(ApiError::forbidden(
+            "Only superusers can perform this action.",
+        ));
+    }
+
+    let mut record = RecordModel::new(collection);
+    if is_superuser {
+        record.grant_access(AccessLevel::Superuser);
+    }
+
+    let mut data = record_data_from_request(&record, &request, is_superuser);
+    let skip_plain_password_validators = if !data.contains_key("password") {
+        let password = pb_core::ids::random_string(30);
+        data.insert("password".into(), Value::String(password.clone()));
+        data.insert("passwordConfirm".into(), Value::String(password));
+        true
+    } else {
+        false
+    };
+    request.body = data.clone();
+    record.load(&data);
+    if skip_plain_password_validators {
+        record.clear_password_plain();
+    }
+
+    if !is_superuser {
+        if let Some(rule) = collection.create_rule.as_deref() {
+            let ctx = filter_context(conn, collection, true);
+            let mut dummy = record.clone_model();
+            if dummy.id().is_empty() {
+                dummy.set_id(format!("__temp_id__{}", pb_core::ids::random_string(6)));
+            }
+            dummy.set_verified(false);
+            let dummy_data = dummy.to_rule_data();
+            if !rule.is_empty()
+                && !rule_matches_data(conn, rule, &dummy_data, &request, &ctx)
+                    .map_err(|_| ApiError::bad_request("Failed to create record."))?
+            {
+                return Err(ApiError::bad_request("Failed to create record."));
+            }
+            if !record.has_manage_access()
+                && has_auth_manage_access_data(conn, collection, &dummy_data, &request, &ctx)
+            {
+                record.grant_access(AccessLevel::Manager);
+            }
+        }
+    }
+
+    if let Some(hook_data) = run_record_hook(
+        "onRecordCreateRequest",
+        collection,
+        Some(&record),
+        None,
+        &request,
+        uri_path,
+        None,
+        None,
+    )? {
+        apply_hook_record(&mut record, &hook_data);
+    }
+
+    match record.submit(conn) {
+        Ok(()) => {}
+        Err(SubmitError::Validation(errors)) => {
+            let data = errors_to_value(&errors);
+            run_error_hook(
+                "onRecordAfterCreateError",
+                collection,
+                &record,
+                &request,
+                uri_path,
+                "Failed to create record.".to_string(),
+                data.clone(),
+            );
+            return Err(
+                ApiError::new(StatusCode::BAD_REQUEST, "Failed to create record.", data)
+                    .with_raw_data(pb_core::validation::errors_to_log_value(&errors)),
+            );
+        }
+        Err(SubmitError::Raw(_)) => {
+            run_error_hook(
+                "onRecordAfterCreateError",
+                collection,
+                &record,
+                &request,
+                uri_path,
+                "Failed to create record.".to_string(),
+                json!({}),
+            );
+            return Err(ApiError::bad_request("Failed to create record."));
+        }
+    }
+
+    Ok(record)
+}
+
+/// `txApp.Save` update half of `oauth2Submit`: persist the record, trigger the
+/// after-update record hooks, and broadcast the update.
+fn oauth2_save_update(
+    conn: &rusqlite::Connection,
+    collection: &Collection,
+    auth: &Option<AuthContext>,
+    headers: &HeaderMap,
+    record: &mut RecordModel,
+    uri_path: &str,
+) -> Result<(), ApiError> {
+    let request = oauth2_hook_request(auth, headers);
+
+    match record.submit(conn) {
+        Ok(()) => {}
+        Err(SubmitError::Validation(errors)) => {
+            let data = errors_to_value(&errors);
+            run_error_hook(
+                "onRecordAfterUpdateError",
+                collection,
+                record,
+                &request,
+                uri_path,
+                "Failed to authenticate.".to_string(),
+                data,
+            );
+            return Err(ApiError::bad_request("Failed to authenticate."));
+        }
+        Err(SubmitError::Raw(_)) => {
+            run_error_hook(
+                "onRecordAfterUpdateError",
+                collection,
+                record,
+                &request,
+                uri_path,
+                "Failed to authenticate.".to_string(),
+                json!({}),
+            );
+            return Err(ApiError::bad_request("Failed to authenticate."));
+        }
+    }
+
+    Ok(())
+}
+
+enum OAuth2PendingSuccess {
+    Create(RecordModel),
+    Update(RecordModel),
+}
+
+fn oauth2_hook_request(auth: &Option<AuthContext>, headers: &HeaderMap) -> RequestInfo {
+    let mut request = RequestInfo::new(auth.clone(), Map::new(), HashMap::new(), headers, "POST");
+    request.context = "oauth2".to_string();
+    request
+}
+
+/// `oauth2Submit`: create or update the auth record and link its external
+/// OAuth2 relation. Must run inside a transaction.
+#[allow(clippy::too_many_arguments)]
+fn oauth2_submit(
+    conn: &rusqlite::Connection,
+    collection: &Collection,
+    auth: &Option<AuthContext>,
+    headers: &HeaderMap,
+    oauth2_config: &Value,
+    provider_name: &str,
+    form: &Map<String, Value>,
+    user: &OAuth2UserInfo,
+    record_model: Option<RecordModel>,
+    is_new: bool,
+    external_auth_exists: bool,
+    pending: &mut Vec<OAuth2PendingSuccess>,
+) -> Result<RecordModel, ApiError> {
+    let mut external_auth_exists = external_auth_exists;
+
+    let mut record = if let Some(record) = record_model {
+        record
+    } else {
+        // extra check to prevent creating a superuser record via OAuth2 in
+        // case the method is used by another action
+        if collection.name == pb_core::superusers::COLLECTION_NAME_SUPERUSERS {
+            return Err(ApiError::bad_request("Failed to authenticate."));
+        }
+
+        let mut payload = match form.get("createData") {
+            Some(Value::Object(object)) => object.clone(),
+            _ => Map::new(),
+        };
+        let explicit_email = payload.get("email").and_then(Value::as_str).unwrap_or("");
+        if explicit_email.is_empty() {
+            payload.insert("email".into(), Value::String(user.email.clone()));
+        }
+
+        let mapped = oauth2_config
+            .get("mappedFields")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mapped_str = |key: &str| {
+            mapped
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+
+        let mapped_id = mapped_str("id");
+        if !mapped_id.is_empty() && !payload.contains_key(&mapped_id) {
+            payload.insert(mapped_id, Value::String(user.id.clone()));
+        }
+        let mapped_name = mapped_str("name");
+        if !mapped_name.is_empty() && !payload.contains_key(&mapped_name) {
+            payload.insert(mapped_name, Value::String(user.name.clone()));
+        }
+        let mapped_username = mapped_str("username");
+        if !mapped_username.is_empty()
+            && !payload.contains_key(&mapped_username)
+            && old_can_assign_username(conn, collection, &user.username)
+        {
+            payload.insert(mapped_username, Value::String(user.username.clone()));
+        }
+        let mapped_avatar = mapped_str("avatarURL");
+        if !mapped_avatar.is_empty()
+            && !payload.contains_key(&mapped_avatar)
+            && !user.avatar_url.is_empty()
+        {
+            let is_file = collection.field_list().items().iter().any(|field| {
+                pb_core::fields::field_name(field) == mapped_avatar
+                    && pb_core::fields::field_type(field) == "file"
+            });
+            if !is_file {
+                payload.insert(mapped_avatar, Value::String(user.avatar_url.clone()));
+            }
+            // File-field avatars require a safe outbound download. The port
+            // leaves the field empty instead of fetching the provider URL.
+        }
+
+        let uri_path = format!("/api/collections/{}/records", collection.name);
+        let created =
+            oauth2_create_record(conn, collection, auth.clone(), headers, payload, &uri_path)?;
+        pending.push(OAuth2PendingSuccess::Create(created.clone()));
+        created
+    };
+
+    let uri_path = format!("/api/collections/{}/records", collection.name);
+
+    if is_new {
+        if record.email() == user.email && !record.verified() {
+            record.grant_access(AccessLevel::Manager);
+            record.set_verified(true);
+            oauth2_save_update(conn, collection, auth, headers, &mut record, &uri_path)?;
+            pending.push(OAuth2PendingSuccess::Update(record.clone()));
+        }
+    } else {
+        let mut need_update = false;
+        let is_logged_auth_record = auth
+            .as_ref()
+            .map(|auth| auth.record.id() == record.id() && auth.collection.id == collection.id)
+            .unwrap_or(false);
+
+        // prevent pre-hijacking with password auth
+        if !is_logged_auth_record && !record.verified() {
+            need_update = true;
+            record.set_random_password();
+        }
+        // prevent pre-hijacking with a different OAuth2 provider
+        if !record.verified() {
+            conn.execute(
+                "DELETE FROM `_externalAuths` WHERE `collectionRef` = ?1 AND `recordRef` = ?2",
+                rusqlite::params![collection.id, record.id()],
+            )
+            .map_err(|_| ApiError::internal("Failed to delete external auths."))?;
+            external_auth_exists = false;
+        }
+        if record.email().is_empty() && !user.email.is_empty() {
+            need_update = true;
+            record.set_if_field_exists("email", &Value::String(user.email.clone()));
+        }
+        if !record.verified() && (record.email().is_empty() || record.email() == user.email) {
+            need_update = true;
+            record.set_verified(true);
+        }
+        if need_update {
+            record.grant_access(AccessLevel::Manager);
+            oauth2_save_update(conn, collection, auth, headers, &mut record, &uri_path)?;
+            pending.push(OAuth2PendingSuccess::Update(record.clone()));
+        }
+    }
+
+    if !external_auth_exists {
+        insert_oauth2_external_auth(
+            conn,
+            &collection.id,
+            record.id(),
+            provider_name,
+            &user.id,
+        )?;
+    }
+
+    Ok(record)
+}
+
+fn run_pending_oauth2_errors(
+    collection: &Collection,
+    pending: &[OAuth2PendingSuccess],
+    request: &RequestInfo,
+    uri_path: &str,
+    data: Value,
+) {
+    for action in pending {
+        let (hook, record) = match action {
+            OAuth2PendingSuccess::Create(record) => ("onRecordAfterCreateError", record),
+            OAuth2PendingSuccess::Update(record) => ("onRecordAfterUpdateError", record),
+        };
+        run_error_hook(
+            hook,
+            collection,
+            record,
+            request,
+            uri_path,
+            "Failed to authenticate.".to_string(),
+            data.clone(),
+        );
+    }
+}
+
 pub async fn auth_with_oauth2(
     State(db): State<Db>,
     headers: HeaderMap,
     Path(id_or_name): Path<String>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let conn = db
-        .lock()
-        .map_err(|_| ApiError::internal("database lock poisoned"))?;
-    let collection = find_auth_collection(&conn, &id_or_name)?;
+    let auth = crate::auth::load_auth(&db, &headers);
 
-    let oauth2_config = collection
-        .options
-        .get("oauth2")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    if !oauth2_config
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Err(ApiError::forbidden(
-            "The collection is not configured to allow OAuth2 authentication.",
-        ));
-    }
+    let (collection, oauth2_config, provider_config, form) = {
+        let conn = db
+            .lock()
+            .map_err(|_| ApiError::internal("database lock poisoned"))?;
+        let collection = find_auth_collection(&conn, &id_or_name)?;
+        let oauth2_config = collection
+            .options
+            .get("oauth2")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if !oauth2_config
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Err(ApiError::forbidden(
+                "The collection is not configured to allow OAuth2 authentication.",
+            ));
+        }
 
-    require_json(&headers)?;
-    let form = parse_json_body(&body)?;
-    let provider_name = form.get("provider").and_then(Value::as_str).unwrap_or("");
-    let code = form.get("code").and_then(Value::as_str).unwrap_or("");
-    let code_verifier = form.get("codeVerifier").and_then(Value::as_str).unwrap_or("");
+        require_json(&headers)?;
+        let form = parse_json_body(&body)?;
+        let provider_name = form.get("provider").and_then(Value::as_str).unwrap_or("");
+        let code = form.get("code").and_then(Value::as_str).unwrap_or("");
+        let providers = oauth2_config
+            .get("providers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut errors = Map::new();
+        if provider_name.is_empty() {
+            errors.insert("provider".into(), validation_required());
+        } else if provider_name.chars().count() > 100 {
+            errors.insert(
+                "provider".into(),
+                json!({
+                    "code": "validation_length_too_long",
+                    "message": "the length must be no more than 100.",
+                    "params": {"min": 0, "max": 100}
+                }),
+            );
+        } else if !providers
+            .iter()
+            .any(|p| p.get("name").and_then(Value::as_str) == Some(provider_name))
+        {
+            errors.insert(
+                "provider".into(),
+                json!({
+                    "code": "validation_invalid_provider",
+                    "message": format!("Provider with name {} is missing or is not enabled.", provider_name),
+                    "params": {"name": provider_name}
+                }),
+            );
+        }
+        if code.is_empty() {
+            errors.insert("code".into(), validation_required());
+        }
+        if !errors.is_empty() {
+            return Err(ApiError::validation(Value::Object(errors)));
+        }
+
+        let provider_config = providers
+            .iter()
+            .find(|p| p.get("name").and_then(Value::as_str) == Some(provider_name))
+            .cloned()
+            .ok_or_else(|| ApiError::internal("Missing or invalid provider config."))?;
+        (collection, oauth2_config, provider_config, form)
+    };
+
+    let provider_name = form
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let code = form
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let code_verifier = form
+        .get("codeVerifier")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let redirect_url = form
         .get("redirectURL")
         .or_else(|| form.get("redirectUrl"))
@@ -1127,42 +1810,36 @@ pub async fn auth_with_oauth2(
         .unwrap_or("")
         .to_string();
 
-    if provider_name.is_empty() || code.is_empty() {
-        let mut errors = Map::new();
-        if provider_name.is_empty() {
-            errors.insert("provider".into(), validation_required());
-        }
-        if code.is_empty() {
-            errors.insert("code".into(), validation_required());
-        }
-        return Err(ApiError::validation(Value::Object(errors)));
-    }
-
-    let providers = oauth2_config
-        .get("providers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let provider_config = providers
-        .iter()
-        .find(|p| p.get("name").and_then(Value::as_str) == Some(provider_name))
-        .cloned()
-        .ok_or_else(|| ApiError::internal("Missing or invalid provider config."))?;
-
-    let client_id = provider_config.get("clientId").and_then(Value::as_str).unwrap_or("");
-    let client_secret = provider_config.get("clientSecret").and_then(Value::as_str).unwrap_or("");
-    let token_url = provider_config.get("tokenURL").and_then(Value::as_str).unwrap_or("");
-    let user_info_url = provider_config.get("userInfoURL").and_then(Value::as_str).unwrap_or("");
+    let client_id = provider_config
+        .get("clientId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let client_secret = provider_config
+        .get("clientSecret")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let token_url = provider_config
+        .get("tokenURL")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let user_info_url = provider_config
+        .get("userInfoURL")
+        .and_then(Value::as_str)
+        .unwrap_or("");
 
     let body_str = format!(
         "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&client_secret={}",
-        urlencoding::encode(code),
+        urlencoding::encode(&code),
         urlencoding::encode(&redirect_url),
         urlencoding::encode(client_id),
         urlencoding::encode(client_secret)
     );
     let body_str = if !code_verifier.is_empty() {
-        format!("{}&code_verifier={}", body_str, urlencoding::encode(code_verifier))
+        format!(
+            "{}&code_verifier={}",
+            body_str,
+            urlencoding::encode(&code_verifier)
+        )
     } else {
         body_str
     };
@@ -1171,10 +1848,13 @@ pub async fn auth_with_oauth2(
         .header("Accept", "application/json")
         .header("Content-Type", "application/x-www-form-urlencoded")
         .send(&body_str)
-        .map_err(|e| ApiError::bad_request(format!("Failed to fetch OAuth2 token: {e}")))?;
-    let token_text = resp.body_mut().read_to_string().map_err(|e| ApiError::bad_request(format!("Failed to fetch OAuth2 token: {e}")))?;
+        .map_err(|_| ApiError::bad_request("Failed to fetch OAuth2 token."))?;
+    let token_text = resp
+        .body_mut()
+        .read_to_string()
+        .map_err(|_| ApiError::bad_request("Failed to fetch OAuth2 token."))?;
     let token_json: Value = serde_json::from_str(&token_text)
-        .map_err(|e| ApiError::bad_request(format!("Failed to fetch OAuth2 token: {e}")))?;
+        .map_err(|_| ApiError::bad_request("Failed to fetch OAuth2 token."))?;
     let access_token = token_json
         .get("access_token")
         .and_then(Value::as_str)
@@ -1187,26 +1867,28 @@ pub async fn auth_with_oauth2(
     let mut user_resp = ureq::get(user_info_url)
         .header("Authorization", &format!("Bearer {}", access_token))
         .call()
-        .map_err(|e| ApiError::bad_request(format!("Failed to fetch OAuth2 user: {e}")))?;
-    let user_text = user_resp.body_mut().read_to_string().map_err(|e| ApiError::bad_request(format!("Failed to fetch OAuth2 user: {e}")))?;
+        .map_err(|_| ApiError::bad_request("Failed to fetch OAuth2 user."))?;
+    let user_text = user_resp
+        .body_mut()
+        .read_to_string()
+        .map_err(|_| ApiError::bad_request("Failed to fetch OAuth2 user."))?;
     let user_json: Value = serde_json::from_str(&user_text)
-        .map_err(|e| ApiError::bad_request(format!("Failed to fetch OAuth2 user: {e}")))?;
+        .map_err(|_| ApiError::bad_request("Failed to fetch OAuth2 user."))?;
 
-    let provider_user_id = user_json
-        .get("id")
-        .or_else(|| user_json.get("sub"))
-        .map(|v| match v {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        })
-        .unwrap_or_default();
-    let email = user_json.get("email").and_then(Value::as_str).unwrap_or("").to_string();
-    let mut name = user_json
-        .get("name")
-        .or_else(|| user_json.get("login"))
+    let provider_user_id = match user_json.get("id").or_else(|| user_json.get("sub")) {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        _ => String::new(),
+    };
+    let email = user_json
+        .get("email")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let mut name = oauth2_json_string(&user_json, &["name", "login"]);
+    let username = oauth2_username(&provider_name, &user_json, &name);
+    let avatar_url = oauth2_avatar_url(&user_json);
 
     // Apple only returns the user's name in the first redirect response. The
     // redirect handler stores it under the auth code; consume it here.
@@ -1220,119 +1902,181 @@ pub async fn auth_with_oauth2(
         }
     }
 
-    let mut record_ref: Option<String> = None;
-    let ext_sql = "SELECT recordRef FROM _externalAuths WHERE collectionRef = ?1 AND provider = ?2 AND providerId = ?3 LIMIT 1";
-    if let Ok(rr) = conn.query_row(
-        ext_sql,
-        rusqlite::params![collection.id, provider_name, provider_user_id],
-        |r| r.get::<_, String>(0),
+    let user = OAuth2UserInfo {
+        id: provider_user_id,
+        email,
+        name,
+        username,
+        avatar_url,
+        raw: user_json,
+        expiry: oauth2_expiry_string(&token_json),
+        access_token,
+        refresh_token: token_json
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    };
+
+    let mut conn = db
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))?;
+
+    let external_record_ref = match conn.query_row(
+        "SELECT recordRef FROM `_externalAuths` WHERE collectionRef = ?1 AND provider = ?2 AND providerId = ?3 LIMIT 1",
+        rusqlite::params![collection.id, provider_name, user.id],
+        |row| row.get::<_, String>(0),
     ) {
-        record_ref = Some(rr);
-    }
+        Ok(record_ref) => Some(record_ref),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(_) => return Err(ApiError::internal("Failed OAuth2 relation check.")),
+    };
 
-    let mut auth_record: Option<Record> = None;
-    if let Some(rr) = &record_ref {
-        auth_record = Record::find_by_id(&conn, &collection, rr)
+    let external_auth_exists = external_record_ref.is_some();
+    let mut record_model: Option<RecordModel> = None;
+    if let Some(record_ref) = &external_record_ref {
+        record_model = RecordModel::find_by_id(&conn, &collection, record_ref)
             .map_err(|e| ApiError::internal(e.to_string()))?;
-    }
-
-    if auth_record.is_none() {
-        if let Some(auth) = crate::auth::load_auth(&db, &headers) {
-            if auth.collection.id == collection.id {
-                auth_record = Some(auth.record);
-            }
+        if record_model.is_none() {
+            return Err(ApiError::not_found(NOT_FOUND_MESSAGE)
+                .with_raw_data(json!("sql: no rows in result set")));
         }
-    }
-
-    if auth_record.is_none() && !email.is_empty() {
-        auth_record = Record::find_by_email(&conn, &collection, &email)
+    } else if let Some(fallback) = auth
+        .as_ref()
+        .filter(|auth| auth.collection.id == collection.id)
+    {
+        record_model = RecordModel::find_by_id(&conn, &collection, fallback.record.id())
             .map_err(|e| ApiError::internal(e.to_string()))?;
+    } else if !user.email.is_empty() {
+        let found = Record::find_by_email(&conn, &collection, &user.email)
+            .map_err(|_| ApiError::internal("Failed OAuth2 auth record check."))?;
+        if let Some(found) = found {
+            record_model = RecordModel::find_by_id(&conn, &collection, found.id())
+                .map_err(|e| ApiError::internal(e.to_string()))?;
+        }
     }
 
-    let is_new = auth_record.is_none();
+    let is_new = record_model.is_none();
 
-    if auth_record.is_none() {
-        let id = pb_core::ids::default_random_id();
-        let mut cols = vec!["id".to_string()];
-        let mut placeholders = vec!["?1".to_string()];
-        let mut params: Vec<Value> = vec![Value::String(id.clone())];
-
-        let create_data = form.get("createData").cloned().unwrap_or(Value::Null);
-        let mut fields = Map::new();
-        if let Some(obj) = create_data.as_object() {
-            for (k, v) in obj {
-                fields.insert(k.clone(), v.clone());
+    let tx = conn
+        .transaction()
+        .map_err(|_| ApiError::internal("Failed to start OAuth2 transaction."))?;
+    let mut pending = Vec::new();
+    let submit_result = oauth2_submit(
+        &tx,
+        &collection,
+        &auth,
+        &headers,
+        &oauth2_config,
+        &provider_name,
+        &form,
+        &user,
+        record_model,
+        is_new,
+        external_auth_exists,
+        &mut pending,
+    );
+    let uri_path = format!("/api/collections/{}/records", collection.name);
+    let request = oauth2_hook_request(&auth, &headers);
+    let mut record = match submit_result {
+        Ok(record) => match tx.commit() {
+            Ok(()) => record,
+            Err(_) => {
+                // A failed commit is reported as a transaction error to any
+                // pending after-create/update callbacks.
+                run_pending_oauth2_errors(
+                    &collection,
+                    &pending,
+                    &request,
+                    &uri_path,
+                    json!({}),
+                );
+                return Err(ApiError::internal("Failed to commit OAuth2 transaction."));
             }
+        },
+        Err(err) => {
+            let _ = tx.rollback();
+            run_pending_oauth2_errors(
+                &collection,
+                &pending,
+                &request,
+                &uri_path,
+                err.data.clone(),
+            );
+            return Err(err);
         }
-        if !email.is_empty() {
-            fields.insert("email".into(), Value::String(email.clone()));
-        }
-        if !name.is_empty() {
-            for key in ["name", "username"] {
-                if collection.field_list().items().iter().any(|f| pb_core::fields::field_name(f) == key) {
-                    fields.entry(key.to_string()).or_insert(Value::String(name.clone()));
+    };
+
+    // Like `RunInTransaction`'s `OnComplete` callbacks, successful after
+    // hooks and realtime broadcasts run only after the transaction committed.
+    for action in pending {
+        match action {
+            OAuth2PendingSuccess::Create(_) => {
+                if let Some(data) = run_record_hook(
+                    "onRecordAfterCreateSuccess",
+                    &collection,
+                    Some(&record),
+                    None,
+                    &request,
+                    &uri_path,
+                    None,
+                    Some("Failed to authenticate."),
+                )? {
+                    apply_hook_record(&mut record, &data);
                 }
+                broadcast_record(&conn, &collection, &record, "create");
+            }
+            OAuth2PendingSuccess::Update(_) => {
+                if let Some(data) = run_record_hook(
+                    "onRecordAfterUpdateSuccess",
+                    &collection,
+                    Some(&record),
+                    None,
+                    &request,
+                    &uri_path,
+                    None,
+                    Some("Failed to authenticate."),
+                )? {
+                    apply_hook_record(&mut record, &data);
+                }
+                broadcast_record(&conn, &collection, &record, "update");
             }
         }
-
-        for (k, v) in &fields {
-            cols.push(k.clone());
-            placeholders.push(format!("?{}", params.len() + 1));
-            params.push(v.clone());
-        }
-        if collection.field_list().items().iter().any(|f| pb_core::fields::field_name(f) == "tokenKey") {
-            cols.push("tokenKey".into());
-            placeholders.push(format!("?{}", params.len() + 1));
-            params.push(Value::String(pb_core::ids::random_string(50)));
-        }
-        if collection.field_list().items().iter().any(|f| pb_core::fields::field_name(f) == "verified") {
-            cols.push("verified".into());
-            placeholders.push(format!("?{}", params.len() + 1));
-            params.push(Value::Bool(true));
-        }
-
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            pb_core::records::quote_ident(&collection.name),
-            cols.iter().map(|c| pb_core::records::quote_ident(c)).collect::<Vec<_>>().join(", "),
-            placeholders.join(", ")
-        );
-        let sql_params: Vec<rusqlite::types::Value> = params.iter().map(json_to_sqlite).collect();
-        conn.execute(&sql, rusqlite::params_from_iter(sql_params))
-            .map_err(|e| ApiError::internal(format!("failed to create record: {e}")))?;
-
-        auth_record = Record::find_by_id(&conn, &collection, &id)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-    }
-
-    let auth_record = auth_record.ok_or_else(|| ApiError::internal("failed to resolve auth record"))?;
-
-    if is_new {
-        let ext_id = pb_core::ids::default_random_id();
-        conn.execute(
-            "INSERT INTO _externalAuths (id, collectionRef, recordRef, provider, providerId, created, updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, strftime('%Y-%m-%d %H:%M:%fZ','now'), strftime('%Y-%m-%d %H:%M:%fZ','now'))",
-            rusqlite::params![ext_id, collection.id, auth_record.id(), provider_name, provider_user_id],
-        )
-        .map_err(|e| ApiError::internal(format!("failed to create external auth: {e}")))?;
     }
 
     let mut meta = Map::new();
+    meta.insert("expiry".into(), Value::String(user.expiry.clone()));
+    meta.insert("rawUser".into(), user.raw.clone());
+    meta.insert("id".into(), Value::String(user.id.clone()));
+    meta.insert("name".into(), Value::String(user.name.clone()));
+    meta.insert("username".into(), Value::String(user.username.clone()));
+    meta.insert("avatarURL".into(), Value::String(user.avatar_url.clone()));
+    meta.insert(
+        "accessToken".into(),
+        Value::String(user.access_token.clone()),
+    );
+    meta.insert(
+        "refreshToken".into(),
+        Value::String(user.refresh_token.clone()),
+    );
+    meta.insert("email".into(), Value::String(user.email.clone()));
+    meta.insert("avatarUrl".into(), Value::String(user.avatar_url.clone()));
     meta.insert("isNew".into(), Value::Bool(is_new));
-    if let Some(obj) = user_json.as_object() {
-        for (k, v) in obj {
-            meta.insert(k.clone(), v.clone());
+
+    let token = auth_token_for_record_model(&collection, &record, true)?;
+    let mut visibility = Visibility::default();
+    visibility.ignore_email_visibility = true;
+    if collection.name == pb_core::superusers::COLLECTION_NAME_SUPERUSERS {
+        for field in collection.field_list().items() {
+            visibility.unhide(pb_core::fields::field_name(field));
         }
     }
-
-    let token = auth_token(&collection, &auth_record, true)?;
     Ok(Json(json!({
-        "record": auth_record.to_api_json(),
+        "record": record.to_api_json_with(&visibility),
         "token": token,
         "meta": meta,
     })))
 }
-
 
 pub async fn with_password(
     State(db): State<Db>,
@@ -1370,7 +2114,11 @@ pub async fn with_password(
     let mfa_id_req = query
         .get("mfaId")
         .cloned()
-        .or_else(|| form.get("mfaId").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            form.get("mfaId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_default();
 
     let mut errors = Map::new();
@@ -1676,7 +2424,10 @@ impl RequestInfo {
     }
 
     fn is_superuser(&self) -> bool {
-        self.auth.as_ref().map(|a| a.is_superuser()).unwrap_or(false)
+        self.auth
+            .as_ref()
+            .map(|a| a.is_superuser())
+            .unwrap_or(false)
     }
 
     fn auth_record(&self) -> Option<&Record> {
@@ -1696,9 +2447,10 @@ impl RequestInfo {
 
 /// Build the `e.requestInfo()` payload for JS hooks.
 fn hook_request_json(request: &RequestInfo, path: &str) -> Value {
-    let auth = request.auth.as_ref().map(|auth| {
-        Value::Object(auth.record.data.clone().into_iter().collect())
-    });
+    let auth = request
+        .auth
+        .as_ref()
+        .map(|auth| Value::Object(auth.record.data.clone().into_iter().collect()));
     json!({
         "method": request.method,
         "path": path,
@@ -2104,7 +2856,10 @@ fn find_collection(
 ) -> Result<std::sync::Arc<Collection>, ApiError> {
     Collection::find_shared(conn, id_or_name)
         .map_err(|e| ApiError::internal(format!("failed to load collection: {e}")))?
-        .ok_or_else(|| ApiError::not_found("Missing collection context.").with_raw_data(json!("sql: no rows in result set")))
+        .ok_or_else(|| {
+            ApiError::not_found("Missing collection context.")
+                .with_raw_data(json!("sql: no rows in result set"))
+        })
 }
 
 /// `e.BindBody` for the JSON content type.
@@ -2144,7 +2899,13 @@ fn is_multipart(headers: &HeaderMap) -> bool {
 fn parse_multipart(
     headers: &HeaderMap,
     body: &Bytes,
-) -> Result<(Map<String, Value>, std::collections::HashMap<String, Vec<UploadedFile>>), ApiError> {
+) -> Result<
+    (
+        Map<String, Value>,
+        std::collections::HashMap<String, Vec<UploadedFile>>,
+    ),
+    ApiError,
+> {
     let content_type = headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -2192,7 +2953,7 @@ fn parse_multipart(
         if value.ends_with(b"\r\n") {
             value = &value[..value.len() - 2];
         }
-        // if final part has -- 
+        // if final part has --
         if value.ends_with(b"--") {
             value = &value[..value.len() - 2];
             if value.ends_with(b"\r\n") {
@@ -2215,7 +2976,9 @@ fn parse_multipart(
                 }
             }
         }
-        let Some(name) = name else { continue; };
+        let Some(name) = name else {
+            continue;
+        };
 
         if let Some(fname) = filename {
             if fname.is_empty() {
@@ -2438,14 +3201,9 @@ impl Drop for UploadedFilesGuard {
 }
 
 /// `strconv.Atoi` for a query parameter.
-fn parse_int_param(
-    query: &HashMap<String, String>,
-    key: &str,
-) -> Result<Option<i64>, ApiError> {
+fn parse_int_param(query: &HashMap<String, String>, key: &str) -> Result<Option<i64>, ApiError> {
     match query.get(key) {
-        Some(raw) if !raw.is_empty() => go_atoi(raw)
-            .map(Some)
-            .map_err(generic_bad_request_raw),
+        Some(raw) if !raw.is_empty() => go_atoi(raw).map(Some).map_err(generic_bad_request_raw),
         _ => Ok(None),
     }
 }
@@ -2459,10 +3217,7 @@ fn go_parse_bool(raw: &str) -> Option<bool> {
     }
 }
 
-fn parse_bool_param(
-    query: &HashMap<String, String>,
-    key: &str,
-) -> Result<Option<bool>, ApiError> {
+fn parse_bool_param(query: &HashMap<String, String>, key: &str) -> Result<Option<bool>, ApiError> {
     match query.get(key) {
         Some(raw) if !raw.is_empty() => go_parse_bool(raw)
             .map(Some)
@@ -2711,7 +3466,9 @@ pub async fn list(
     let request = RequestInfo::new(auth, Map::new(), query, &headers, "GET");
 
     if !request.is_superuser() && collection.list_rule.is_none() {
-        return Err(ApiError::forbidden("Only superusers can perform this action."));
+        return Err(ApiError::forbidden(
+            "Only superusers can perform this action.",
+        ));
     }
     check_superuser_only_fields(&request)?;
 
@@ -2806,7 +3563,9 @@ pub async fn list(
     let tree = build_expand_tree(&expand);
     // A superuser sees every field of every record, so the visibility mask is
     // identical for the whole page (this used to be rebuilt per record).
-    let shared_visibility = request.is_superuser().then(|| superuser_visibility(&collection));
+    let shared_visibility = request
+        .is_superuser()
+        .then(|| superuser_visibility(&collection));
     let mut records = Vec::new();
     while let Some(row) = rows
         .next()
@@ -2849,7 +3608,11 @@ pub async fn list(
 
     project_fields(
         &mut records,
-        request.query.get("fields").map(String::as_str).unwrap_or(""),
+        request
+            .query
+            .get("fields")
+            .map(String::as_str)
+            .unwrap_or(""),
     );
 
     let mut out = Map::new();
@@ -2863,7 +3626,8 @@ pub async fn list(
 
 /// Build a tree of expand paths (`author.mentor` -> {author: [mentor]}).
 fn build_expand_tree(expand: &str) -> std::collections::BTreeMap<String, Vec<String>> {
-    let mut tree: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut tree: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     for e in expand.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let parts: Vec<&str> = e.split('.').collect();
         let top = parts[0].to_string();
@@ -2894,8 +3658,9 @@ fn can_view_expanded(
     match collection.view_rule.as_deref() {
         None => false,
         Some("") => true,
-        Some(rule) => record_rule_matches(conn, collection, rule, record.id(), request, ctx)
-            .unwrap_or(false),
+        Some(rule) => {
+            record_rule_matches(conn, collection, rule, record.id(), request, ctx).unwrap_or(false)
+        }
     }
 }
 
@@ -2968,7 +3733,13 @@ fn expand_record(
     tree: &std::collections::BTreeMap<String, Vec<String>>,
     request: &RequestInfo,
 ) {
-    let _ = expand_records(conn, collection, std::slice::from_mut(record), tree, request);
+    let _ = expand_records(
+        conn,
+        collection,
+        std::slice::from_mut(record),
+        tree,
+        request,
+    );
 }
 
 /// Expand a whole page of records.
@@ -2995,8 +3766,7 @@ fn expand_records(
         return false;
     }
 
-    let mut expand_maps: Vec<Map<String, Value>> =
-        (0..records.len()).map(|_| Map::new()).collect();
+    let mut expand_maps: Vec<Map<String, Value>> = (0..records.len()).map(|_| Map::new()).collect();
     let mut expanded_any = false;
 
     for (field_name, nested) in tree {
@@ -3298,12 +4068,17 @@ pub async fn view(
     let request = RequestInfo::new(auth, Map::new(), query, &headers, "GET");
 
     if !request.is_superuser() && collection.view_rule.is_none() {
-        return Err(ApiError::forbidden("Only superusers can perform this action."));
+        return Err(ApiError::forbidden(
+            "Only superusers can perform this action.",
+        ));
     }
 
     let mut record = RecordModel::find_by_id(&conn, &collection, &record_id)
         .map_err(|e| ApiError::internal(format!("find failed: {e}")))?
-        .ok_or_else(|| ApiError::not_found(NOT_FOUND_MESSAGE).with_raw_data(json!("sql: no rows in result set")))?;
+        .ok_or_else(|| {
+            ApiError::not_found(NOT_FOUND_MESSAGE)
+                .with_raw_data(json!("sql: no rows in result set"))
+        })?;
 
     if !request.is_superuser() {
         if let Some(rule) = collection.view_rule.as_deref() {
@@ -3332,7 +4107,11 @@ pub async fn view(
     let mut records = vec![enrich_record(&conn, &collection, &record, &request)];
     project_fields(
         &mut records,
-        request.query.get("fields").map(String::as_str).unwrap_or(""),
+        request
+            .query
+            .get("fields")
+            .map(String::as_str)
+            .unwrap_or(""),
     );
     Ok(Json(records.pop().unwrap_or(Value::Null)))
 }
@@ -3396,7 +4175,9 @@ pub(crate) async fn create_inner(
     let request = RequestInfo::new(auth, Map::new(), query, &headers, "POST");
     let is_superuser = request.is_superuser();
     if !is_superuser && collection.create_rule.is_none() {
-        return Err(ApiError::forbidden("Only superusers can perform this action."));
+        return Err(ApiError::forbidden(
+            "Only superusers can perform this action.",
+        ));
     }
 
     let mut upload_guard: Option<UploadedFilesGuard> = None;
@@ -3413,9 +4194,11 @@ pub(crate) async fn create_inner(
                 .map(pb_core::fields::cast_to_string)
                 .filter(|id| !id.is_empty());
             let candidate = submitted_id.as_deref().unwrap_or(&rid);
-            if let Some(errors) =
-                pb_core::record_upsert::validate_new_record_id_for_files(&conn, &collection, candidate)
-            {
+            if let Some(errors) = pb_core::record_upsert::validate_new_record_id_for_files(
+                &conn,
+                &collection,
+                candidate,
+            ) {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "Failed to create record.",
@@ -3482,7 +4265,11 @@ pub(crate) async fn create_inner(
 
             let mut dummy = record.clone_model();
             if dummy.id().is_empty() {
-                dummy.set_id(format!("__temp_id__{}{}", "__pb_create__", random_string(6)));
+                dummy.set_id(format!(
+                    "__temp_id__{}{}",
+                    "__pb_create__",
+                    random_string(6)
+                ));
             }
             dummy.set_verified(false);
             let dummy_data = dummy.to_rule_data();
@@ -3528,12 +4315,10 @@ pub(crate) async fn create_inner(
                 "Failed to create record.".to_string(),
                 data.clone(),
             );
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "Failed to create record.",
-                data,
-            )
-            .with_raw_data(pb_core::validation::errors_to_log_value(&errors)));
+            return Err(
+                ApiError::new(StatusCode::BAD_REQUEST, "Failed to create record.", data)
+                    .with_raw_data(pb_core::validation::errors_to_log_value(&errors)),
+            );
         }
         Err(SubmitError::Raw(_)) => {
             run_error_hook(
@@ -3595,7 +4380,11 @@ pub(crate) async fn create_inner(
     let mut records = vec![enrich_record(&conn, &collection, &record, &request)];
     project_fields(
         &mut records,
-        request.query.get("fields").map(String::as_str).unwrap_or(""),
+        request
+            .query
+            .get("fields")
+            .map(String::as_str)
+            .unwrap_or(""),
     );
     Ok(Json(records.pop().unwrap_or(Value::Null)))
 }
@@ -3661,12 +4450,17 @@ pub(crate) async fn update_inner(
     let request = RequestInfo::new(auth, Map::new(), query, &headers, "PATCH");
     let is_superuser = request.is_superuser();
     if !is_superuser && collection.update_rule.is_none() {
-        return Err(ApiError::forbidden("Only superusers can perform this action."));
+        return Err(ApiError::forbidden(
+            "Only superusers can perform this action.",
+        ));
     }
 
     let mut record = RecordModel::find_by_id(&conn, &collection, &record_id)
         .map_err(|e| ApiError::internal(format!("find failed: {e}")))?
-        .ok_or_else(|| ApiError::not_found(NOT_FOUND_MESSAGE).with_raw_data(json!("sql: no rows in result set")))?;
+        .ok_or_else(|| {
+            ApiError::not_found(NOT_FOUND_MESSAGE)
+                .with_raw_data(json!("sql: no rows in result set"))
+        })?;
 
     // Collect old file names per file field so they can be removed on replacement.
     let mut old_files: std::collections::HashMap<String, Vec<String>> =
@@ -3776,12 +4570,10 @@ pub(crate) async fn update_inner(
                 "Failed to update record.".to_string(),
                 data.clone(),
             );
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "Failed to update record.",
-                data,
-            )
-            .with_raw_data(pb_core::validation::errors_to_log_value(&errors)));
+            return Err(
+                ApiError::new(StatusCode::BAD_REQUEST, "Failed to update record.", data)
+                    .with_raw_data(pb_core::validation::errors_to_log_value(&errors)),
+            );
         }
         Err(SubmitError::Raw(_)) => {
             run_error_hook(
@@ -3833,7 +4625,11 @@ pub(crate) async fn update_inner(
     let mut records = vec![enrich_record(&conn, &collection, &record, &request)];
     project_fields(
         &mut records,
-        request.query.get("fields").map(String::as_str).unwrap_or(""),
+        request
+            .query
+            .get("fields")
+            .map(String::as_str)
+            .unwrap_or(""),
     );
     Ok(Json(records.pop().unwrap_or(Value::Null)))
 }
@@ -3892,13 +4688,16 @@ pub(crate) async fn delete_inner(
 
     let request = RequestInfo::new(auth, Map::new(), HashMap::new(), &headers, "DELETE");
     if !request.is_superuser() && collection.delete_rule.is_none() {
-        return Err(ApiError::forbidden("Only superusers can perform this action."));
+        return Err(ApiError::forbidden(
+            "Only superusers can perform this action.",
+        ));
     }
 
     let Some(record) = RecordModel::find_by_id(&conn, &collection, &record_id)
         .map_err(|e| ApiError::internal(format!("find failed: {e}")))?
     else {
-        return Err(ApiError::not_found(NOT_FOUND_MESSAGE).with_raw_data(json!("sql: no rows in result set")));
+        return Err(ApiError::not_found(NOT_FOUND_MESSAGE)
+            .with_raw_data(json!("sql: no rows in result set")));
     };
 
     if !request.is_superuser() {
@@ -4013,7 +4812,11 @@ fn check_mfa(
         .get("mfa")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    if !mfa_config.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+    if !mfa_config
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         return Ok(None);
     }
     let rule = mfa_config.get("rule").and_then(Value::as_str).unwrap_or("");
@@ -4041,7 +4844,10 @@ fn check_mfa(
     let mfas_collection = Collection::find(conn, "_mfas")
         .map_err(|e| ApiError::internal(e.to_string()))?
         .ok_or_else(|| ApiError::internal("missing _mfas collection"))?;
-    let duration = mfa_config.get("duration").and_then(Value::as_i64).unwrap_or(0);
+    let duration = mfa_config
+        .get("duration")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
 
     if requested_mfa_id.is_empty() {
         let mfa_id = pb_core::ids::default_random_id();
@@ -4061,8 +4867,14 @@ fn check_mfa(
         return Err(ApiError::bad_request("Invalid or expired MFA session."));
     };
     let mfa_json = mfa.to_api_json();
-    let mfa_collection_ref = mfa_json.get("collectionRef").and_then(Value::as_str).unwrap_or("");
-    let mfa_record_ref = mfa_json.get("recordRef").and_then(Value::as_str).unwrap_or("");
+    let mfa_collection_ref = mfa_json
+        .get("collectionRef")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mfa_record_ref = mfa_json
+        .get("recordRef")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let mfa_method = mfa_json.get("method").and_then(Value::as_str).unwrap_or("");
     let expired: i64 = conn
         .query_row(
@@ -4072,16 +4884,20 @@ fn check_mfa(
         )
         .unwrap_or(1);
     if expired == 1 {
-        conn.execute("DELETE FROM _mfas WHERE id = ?1", [requested_mfa_id]).ok();
+        conn.execute("DELETE FROM _mfas WHERE id = ?1", [requested_mfa_id])
+            .ok();
         return Err(ApiError::bad_request("Invalid or expired MFA session."));
     }
     if mfa_collection_ref != collection.id || mfa_record_ref != auth_record.id() {
         return Err(ApiError::bad_request("Invalid MFA session."));
     }
     if mfa_method == current_method {
-        return Err(ApiError::bad_request("A different authentication method is required."));
+        return Err(ApiError::bad_request(
+            "A different authentication method is required.",
+        ));
     }
-    conn.execute("DELETE FROM _mfas WHERE id = ?1", [requested_mfa_id]).ok();
+    conn.execute("DELETE FROM _mfas WHERE id = ?1", [requested_mfa_id])
+        .ok();
     Ok(None)
 }
 
@@ -4176,8 +4992,9 @@ pub async fn logs_list(
         per_page = 1000;
     }
     let skip_total = match params.get("skipTotal") {
-        Some(raw) if !raw.is_empty() => go_parse_bool(raw)
-            .ok_or_else(|| generic_bad_request_raw(go_parse_bool_error(raw)))?,
+        Some(raw) if !raw.is_empty() => {
+            go_parse_bool(raw).ok_or_else(|| generic_bad_request_raw(go_parse_bool_error(raw)))?
+        }
         _ => false,
     };
     let filter = logs_filter_sql(params.get("filter").map(String::as_str).unwrap_or(""))?;
@@ -4187,7 +5004,9 @@ pub async fn logs_list(
         .get()
         .cloned()
         .ok_or_else(|| ApiError::internal("aux db not available"))?;
-    let conn = aux.lock().map_err(|_| ApiError::internal("aux lock poisoned"))?;
+    let conn = aux
+        .lock()
+        .map_err(|_| ApiError::internal("aux lock poisoned"))?;
 
     let where_clause = filter
         .as_ref()
@@ -4222,9 +5041,7 @@ pub async fn logs_list(
     );
     let mut all_params = sql_params;
     all_params.push(rusqlite::types::Value::Integer(per_page));
-    all_params.push(rusqlite::types::Value::Integer(
-        per_page * (page - 1),
-    ));
+    all_params.push(rusqlite::types::Value::Integer(per_page * (page - 1)));
     let mut stmt = conn
         .prepare(&sql)
         .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -4263,7 +5080,9 @@ pub async fn logs_view(
         .get()
         .cloned()
         .ok_or_else(|| ApiError::internal("aux db not available"))?;
-    let conn = aux.lock().map_err(|_| ApiError::internal("aux lock poisoned"))?;
+    let conn = aux
+        .lock()
+        .map_err(|_| ApiError::internal("aux lock poisoned"))?;
     let mut stmt = conn
         .prepare("SELECT id, level, message, data, created FROM _logs WHERE id = ?1")
         .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -4310,7 +5129,9 @@ pub async fn logs_stats(
         .get()
         .cloned()
         .ok_or_else(|| ApiError::internal("aux db not available"))?;
-    let conn = aux.lock().map_err(|_| ApiError::internal("aux lock poisoned"))?;
+    let conn = aux
+        .lock()
+        .map_err(|_| ApiError::internal("aux lock poisoned"))?;
     // `core.LogsStats`: hourly grouped counts, with `types.DateTime` adding
     // the `.000Z` suffix that SQLite's `strftime` doesn't emit.
     let where_clause = filter_sql
@@ -4356,7 +5177,9 @@ pub async fn logs_truncate(
         .get()
         .cloned()
         .ok_or_else(|| ApiError::internal("aux db not available"))?;
-    let conn = aux.lock().map_err(|_| ApiError::internal("aux lock poisoned"))?;
+    let conn = aux
+        .lock()
+        .map_err(|_| ApiError::internal("aux lock poisoned"))?;
     conn.execute("DELETE FROM _logs", [])
         .map_err(|e| ApiError::internal(e.to_string()))?;
     // `logsTruncate` reclaims disk space after the delete; a vacuum failure is
@@ -4394,34 +5217,46 @@ pub async fn realtime_connect(
     let connect_data = format!(r#"{{"clientId":"{client_id}"}}"#);
     let guard = RealtimeGuard(client_id.clone());
 
-    let stream = stream::unfold((Some(rx), guard, false, client_id), move |(rx_opt, guard, sent, client_id)| {
-        let connect_data = connect_data.clone();
-        let client_id = client_id.clone();
-        async move {
-            if !sent {
-                let frame = format!(
-                    "id:{}\nevent:PB_CONNECT\ndata:{}\n\n",
-                    client_id, connect_data
-                );
-                return Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(frame)), (rx_opt, guard, true, client_id)));
-            }
-            let mut rx = rx_opt?;
-            match tokio::time::timeout(Duration::from_secs(30), rx.recv()).await {
-                Ok(Some(msg)) => {
+    let stream = stream::unfold(
+        (Some(rx), guard, false, client_id),
+        move |(rx_opt, guard, sent, client_id)| {
+            let connect_data = connect_data.clone();
+            let client_id = client_id.clone();
+            async move {
+                if !sent {
                     let frame = format!(
-                        "id:{}\nevent:{}\ndata:{}\n\n",
-                        client_id, msg.name, msg.data
+                        "id:{}\nevent:PB_CONNECT\ndata:{}\n\n",
+                        client_id, connect_data
                     );
-                    Some((Ok(axum::body::Bytes::from(frame)), (Some(rx), guard, true, client_id)))
+                    return Some((
+                        Ok::<_, std::io::Error>(axum::body::Bytes::from(frame)),
+                        (rx_opt, guard, true, client_id),
+                    ));
                 }
-                Ok(None) => None,
-                Err(_) => {
-                    let frame = format!(":ping\n\n");
-                    Some((Ok(axum::body::Bytes::from(frame)), (Some(rx), guard, true, client_id)))
+                let mut rx = rx_opt?;
+                match tokio::time::timeout(Duration::from_secs(30), rx.recv()).await {
+                    Ok(Some(msg)) => {
+                        let frame = format!(
+                            "id:{}\nevent:{}\ndata:{}\n\n",
+                            client_id, msg.name, msg.data
+                        );
+                        Some((
+                            Ok(axum::body::Bytes::from(frame)),
+                            (Some(rx), guard, true, client_id),
+                        ))
+                    }
+                    Ok(None) => None,
+                    Err(_) => {
+                        let frame = format!(":ping\n\n");
+                        Some((
+                            Ok(axum::body::Bytes::from(frame)),
+                            (Some(rx), guard, true, client_id),
+                        ))
+                    }
                 }
             }
-        }
-    });
+        },
+    );
 
     let body = axum::body::Body::from_stream(stream);
     axum::response::Response::builder()
@@ -4511,6 +5346,28 @@ pub async fn realtime_subscribe(
     }
 
     broker.set_subscriptions(client_id, subscriptions, current_auth);
+
+    // extra guard for modern browsers to require OAuth2 redirect confirmation
+    // in case the origin of the request is from a different host
+    if broker.has_subscription(client_id, crate::realtime::OAUTH2_SUBSCRIPTION_TOPIC) {
+        let sec_fetch_site = headers
+            .get("sec-fetch-site")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        if !sec_fetch_site.is_empty()
+            && sec_fetch_site != "same-origin"
+            && sec_fetch_site != "same-site"
+        {
+            broker.set_client_value(
+                client_id,
+                crate::realtime::OAUTH2_REQUIRE_CONFIRMATION_KEY,
+                "true".to_string(),
+            );
+        } else {
+            broker.unset_client_value(client_id, crate::realtime::OAUTH2_REQUIRE_CONFIRMATION_KEY);
+        }
+    }
+
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -4585,12 +5442,9 @@ fn broadcast_record(
         let is_superuser = auth.as_ref().map(|a| a.is_superuser()).unwrap_or(false);
 
         for topic in &client.subscriptions {
-            let Some(specific) = crate::realtime::topic_matches(
-                topic,
-                &collection.id,
-                &collection.name,
-                &record_id,
-            ) else {
+            let Some(specific) =
+                crate::realtime::topic_matches(topic, &collection.id, &collection.name, &record_id)
+            else {
                 continue;
             };
 
@@ -4768,10 +5622,7 @@ mod tests {
     #[test]
     fn relation_sort_qualifies_outer_column_with_same_name() {
         let mut conn = fresh();
-        let students = create(
-            &mut conn,
-            json!({"type": "base", "name": "sort_students"}),
-        );
+        let students = create(&mut conn, json!({"type": "base", "name": "sort_students"}));
         // The target has a `siswa` column too, which used to shadow the outer
         // `sort_jurnal.siswa` reference inside the correlated sort subquery.
         let users = create(
@@ -4864,9 +5715,12 @@ mod tests {
         let request = RequestInfo::new(None, Map::new(), HashMap::new(), &HeaderMap::new(), "GET");
         let ctx = filter_context(&conn, &jurnal, true);
         let sf = build_filter_sql_raw(&ctx, "siswa.siswa.id = 'st1'", &request).unwrap();
-        let sql = format!("SELECT id FROM {} WHERE {}", quote_table(&jurnal.name), sf.sql);
-        let params: Vec<rusqlite::types::Value> =
-            sf.params.iter().map(json_to_sqlite).collect();
+        let sql = format!(
+            "SELECT id FROM {} WHERE {}",
+            quote_table(&jurnal.name),
+            sf.sql
+        );
+        let params: Vec<rusqlite::types::Value> = sf.params.iter().map(json_to_sqlite).collect();
         let ids: Vec<String> = conn
             .prepare(&sql)
             .unwrap()
@@ -5054,7 +5908,11 @@ mod tests {
         let dir = root.join(collection_id).join(record_id);
         std::fs::create_dir_all(dir.join("thumbs_a_1234567890.txt")).unwrap();
         std::fs::write(dir.join("a_1234567890.txt"), b"data").unwrap();
-        std::fs::write(dir.join("thumbs_a_1234567890.txt").join("thumb.png"), b"thumb").unwrap();
+        std::fs::write(
+            dir.join("thumbs_a_1234567890.txt").join("thumb.png"),
+            b"thumb",
+        )
+        .unwrap();
 
         // Path-like names are skipped.
         delete_record_file_in(&root, collection_id, record_id, "");
@@ -5089,7 +5947,10 @@ mod tests {
             }),
         );
         conn.execute(
-            &format!("INSERT INTO {} (id) VALUES (?1)", quote_table(&collection.name)),
+            &format!(
+                "INSERT INTO {} (id) VALUES (?1)",
+                quote_table(&collection.name)
+            ),
             ["existing1234567"],
         )
         .unwrap();
@@ -5102,10 +5963,7 @@ mod tests {
         )
         .expect("duplicate id must be rejected");
         let value = errors_to_value(&errors);
-        assert_eq!(
-            value["id"]["code"],
-            "validation_invalid_or_existing_id"
-        );
+        assert_eq!(value["id"]["code"], "validation_invalid_or_existing_id");
         assert_eq!(
             value["id"]["message"],
             "The model id is invalid or already exists."

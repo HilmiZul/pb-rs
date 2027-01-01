@@ -438,3 +438,60 @@ traversal rejection, failed create/update cleanup, old-file/thumbs deletion);
 `tools/gate_m1.sh`, `tools/gate_m2.sh`, `tools/gate_m3.sh`, `tools/gate_m6.sh`
 and `tools/gate_m7.sh` against the v0.43.3 oracle; admin UI tree and generated
 `types.d.ts` byte-compared against the v0.43.3 oracle.
+
+## M12 — v0.43.3 → v0.44.0 upgrade  ✅ done
+
+Baseline moved to v0.44.0 (commit `150266e5`). The port's own version is now
+`0.2.4`, while `pocketbase --version` reports the PocketBase compatibility
+version `0.44.0`.
+
+Ported production changes:
+
+1. **`tokenKeyChanged` auth record prop**. `FieldNameTokenKeyChanged` is added
+   to the reserved auth keys and the auth collection minimum-field check now
+   validates `tokenKey` before `password`. `PublicExport` on auth records emits
+   `tokenKeyChanged: true` when the record is not new and its token key differs
+   from `originalData.tokenKey`, honoring a custom field visibility override
+   (hidden only when explicitly hidden). `RecordModel` keeps
+   `original_token_key` across saves so subsequent updates keep detecting the
+   change.
+2. **Auth record password/verified-upgrade semantics**. `SetRandomPassword`
+   now returns the generated plain value and `validate_password` compares
+   against the current hash (Go `GetRaw` parity). Upgrading a record to verified
+   deletes its `_externalAuths` links and refreshes the token key only when such
+   links existed, before token-key/cross-id checks.
+3. **Inflector + JSVM `$inflector`**. Added Go-compatible `Slugify` (delimiter
+   aware) and `Singularize` to the port's inflector module. The JSVM registers
+   `$inflector.ucFirst`, `sentenize`, `snakecase`, `camelize`, `slugify` and
+   `singularize` in both migration and hook runtimes.
+4. **OAuth2 v0.44.0 flow**. Providers without an explicit username mapping now
+   slugify the display name (`toUsername`) and fall back to empty on invalid or
+   duplicate usernames. The full generic flow is implemented in
+   `auth_with_oauth2`: provider/config validation, token + userinfo fetch,
+   `meta`/expiry formatting (milliseconds), create/update/link in a transaction
+   with `createData`, email/verified handling, pre-hijack password reset and
+   external-auth cleanup, Apple redirect-name consumption and deferred
+   after-create/update hooks + realtime broadcasts (error hooks on rollback or
+   failed commit). `Sec-Fetch-Site` marks `@oauth2` realtime clients to require
+   confirmation; `oauth2-redirect` also confirms on connection-IP mismatch. The
+   confirm/failure/success system UI pages were updated to the v0.44.0
+   templates byte-for-byte. File-field avatar download and non-implemented
+   OAuth2 hooks/providers are documented gaps (D24, UNKNOWNS #3/#14).
+5. **Admin UI and typings**. `ui/` was replaced from v0.44.0 `ui/dist` (95
+   files; `index.html`, `index`/CSS, `docs*` and confirm/installer chunks
+   changed) and `spec/raw/ui-manifest.txt` regenerated. `types.d.ts` (port
+   assets and `spec/system`) is the v0.44.0 generated file (807,663 bytes).
+6. **No schema/route/settings delta**. Fresh installs still produce the same
+   schema, migration chain, collections and settings seed.
+
+**Verification:** `cargo test --workspace --locked`; unit tests for collection
+validation/order, `tokenKeyChanged`, inflector Go parity, JSVM `$inflector`,
+OAuth2 confirm/system UI byte output, realtime marker and password semantics;
+integration test `crates/pb-api/tests/oauth2.rs` with a mock token/userinfo
+server (username normalization/fallback, createData precedence, 403/400 errors,
+file-avatar skip, pre-hijack/verified-upgrade cleanup, rollback, broadcasts,
+`Sec-Fetch-Site` marker and host/IP confirmation branches);
+`tools/gate_m1.sh`, `tools/gate_m2.sh`, `tools/gate_m3.sh`, `tools/gate_m6.sh`
+and `tools/gate_m7.sh` against the v0.44.0 oracle; admin UI tree and generated
+`types.d.ts` byte-compared against the v0.44.0 oracle. The M7 load/WAL gate
+retains the stock-SQLite external concurrent writer on both installs.

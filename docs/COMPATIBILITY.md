@@ -14,7 +14,7 @@ compatibility promise.
 | L5 Query | filter/sort/expand/fields syntax and semantics, including NULL and relation traversal, the filter limits (3500 bytes, 200 expressions) and sort limits (8 fields, 255 bytes/field) | `tools/filter_fuzz.py` (420 expressions), `tools/sort_fuzz.py` (165 expressions), `tools/rules_audit.py` (26 rule cases), all run by `tools/gate_m7.sh` |
 | L6 Realtime | `text/event-stream` framing, `PB_CONNECT` event, subscription payloads, options (`filter`/`fields`/`expand`), auth-rule filtering | streaming SSE probes: connect → subscribe → create/update/delete against the oracle; event names keep the raw `?options=…` suffix |
 | L7 Static/UI | `/_/` serves the mirrored `ui/` tree with identical content types and SPA fallback | byte comparison of `ui/` |
-| L8 JSVM | documented hook surface (M6a): load `pb_hooks/*.pb.js`/`*.pb.ts`, 11 record request/after hooks, tags, `console`, error constructors, `$os`/`$security`/`$filepath` subset, `$app.logger`/`$app.dataDir`, `__hooks`, `sleep`, `toString`; request-hook mutations before submit, after-success mutations to response | `tools/gate_m6.sh` (20 responses, 4 traces, rows, drop-in) |
+| L8 JSVM | documented hook surface (M6a): load `pb_hooks/*.pb.js`/`*.pb.ts`, 11 record request/after hooks, tags, `console`, error constructors, `$os`/`$security`/`$filepath`/`$inflector` subset, `$app.logger`/`$app.dataDir`, `__hooks`, `sleep`, `toString`; request-hook mutations before submit, after-success mutations to response | `tools/gate_m6.sh` (20 responses, 4 traces, rows, drop-in) |
 
 ## Rules
 
@@ -82,10 +82,10 @@ harmless. Everything not listed here is expected to match the oracle exactly.
 
 ### D1 — Historical migrations are not replayed
 
-A fresh install is created directly at the v0.43.3 schema shape; the intermediate
+A fresh install is created directly at the v0.44.0 schema shape; the intermediate
 v0.22 → v0.23 transformations (`1717233556..1717233559`) are not executed. The
 eight `_migrations` rows are still recorded, so the oracle sees a fully migrated
-database and never re-runs them. (The v0.43.0 → v0.43.3 deltas added no migration:
+database and never re-runs them. (The v0.43.0 → v0.44.0 deltas added no migration:
 the schema, migration chain, collections and settings seed are unchanged.)
 
 *Why:* replaying history would add a large amount of code whose only output is the
@@ -338,8 +338,8 @@ backup) but fetches `pocketbase-rs_<version>_<os>_<arch>.zip` assets from the
 `HilmiZul/pb-rs` GitHub releases.
 
 The compared version is the **port** version (`PB_RS_VERSION`, currently
-`0.2.2`), while `pocketbase --version` keeps reporting the PocketBase
-compatibility version (`0.43.3`). This is necessary because the port and the
+`0.2.4`), while `pocketbase --version` keeps reporting the PocketBase
+compatibility version (`0.44.0`). This is necessary because the port and the
 upstream Go binary have independent release histories.
 
 *Why:* installing an upstream Go binary over the Rust executable would break
@@ -353,7 +353,7 @@ backup fails, and supports `darwin`/`linux`/`windows` on `amd64`/`arm64`.
 
 v0.43.0 added `new TimeoutContext(sec, [parentCtx?])`, `$app.withContext(ctx)`
 and the `Unwrap()` builder helper to the JSVM typings. The port ships the
-v0.43.3 `types.d.ts` but its rquickjs hook surface does not bind these APIs.
+v0.44.0 `types.d.ts` but its rquickjs hook surface does not bind these APIs.
 
 *Why:* the port has no Go `context.Context` equivalent, and its hook subset only
 exposes the documented `$app.logger` / `$app.dataDir` methods.
@@ -363,7 +363,7 @@ context fails at runtime; ordinary hooks are unaffected.
 
 ### D23 — JSVM record file-list helpers are not bound
 
-The v0.43.3 `types.d.ts` documents `record.getUnsavedFiles(key)` (and the
+The v0.44.0 `types.d.ts` documents `record.getUnsavedFiles(key)` (and the
 deprecated `getUploadedFiles`). The port ships these typings but its rquickjs
 hook subset only binds `record.get`/`getString`/`getNumber`/`getBool`, so hooks
 calling the file-list helpers fail at runtime. The v0.43.2 normalization that
@@ -374,3 +374,32 @@ counterpart to update in the port.
 *Impact:* hooks that inspect or rewrite pending uploads are unaffected by the
 v0.43.2 fix and remain unsupported.
 *Status:* documented gap (M6b / `docs/UNKNOWNS.md`).
+
+### D24 — OAuth2 residual gaps
+
+The generic OAuth2 code exchange/userinfo flow, account linking, transaction
+semantics, username normalization, `Sec-Fetch-Site` confirmation guard and
+confirm pages match v0.44.0. Remaining gaps:
+
+* **File-field avatar mapping**: when the mapped avatar field is a `file` field
+  the port leaves it empty instead of downloading the remote image (and does not
+  derive the upstream `logo_` filename); non-file mappings still assign the URL
+  string. Upstream downloads through `safeHTTPClient` with a 10s timeout.
+* **Hooks**: the port fires `onRecordAfterCreateSuccess/Error` and
+  `onRecordAfterUpdateSuccess/Error` for records created/updated by the flow,
+  but does not fire `onRecordAuthWithOAuth2Request`, `onRecordAuthRequest`,
+  `onModel*` or `onRecordEnrich`, and has no auth-origin handling.
+* **Built-in provider quirks**: the port performs generic HTTP token/userinfo
+  requests against the provider config rather than reproducing every built-in
+  provider's endpoints/scopes/quirks (`redirect_uri`, PKCE, Apple form-post,
+  etc.); real-provider flows are untested (UNKNOWNS #3).
+* **Provider metadata**: `auth-methods` provider list remains empty (D19).
+* **Realtime SSE idle guard**: upstream excludes `@oauth2` subscriptions from
+  extending the idle timer; the port SSE loop has no idle timer, so this is a
+  no-op (UNKNOWNS #4).
+* **Request binding**: `createData` must be an object; non-object JSON is
+  currently treated as empty instead of the oracle's 400 binding error, and
+  form-encoded bodies are not bound (D11/D8).
+
+*Status:* documented gaps; generic mock-provider behavior is covered by
+`crates/pb-api/tests/oauth2.rs`.

@@ -132,9 +132,9 @@ impl HookEngine {
         if self.tx.send(command).is_err() {
             return Err(internal_error("JS hook worker is not running"));
         }
-        reply_rx.recv().unwrap_or_else(|_| {
-            Err(internal_error("JS hook worker stopped before replying"))
-        })
+        reply_rx
+            .recv()
+            .unwrap_or_else(|_| Err(internal_error("JS hook worker stopped before replying")))
     }
 }
 
@@ -223,8 +223,8 @@ fn dispatch(
 ) -> std::result::Result<HookOutcome, HookError> {
     let event_json = serde_json::to_string(&event_json(event))
         .map_err(|_| internal_error("failed to encode hook event"))?;
-    let tags_json = serde_json::to_string(tags)
-        .map_err(|_| internal_error("failed to encode hook tags"))?;
+    let tags_json =
+        serde_json::to_string(tags).map_err(|_| internal_error("failed to encode hook tags"))?;
 
     let raw = ctx
         .with(|ctx| -> rquickjs::Result<String> {
@@ -311,9 +311,7 @@ fn load_hook_files(ctx: &Ctx<'_>, dir: &Path) -> Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => {
-            return Err(err).with_context(|| format!("read hooks dir {}", dir.display()))
-        }
+        Err(err) => return Err(err).with_context(|| format!("read hooks dir {}", dir.display())),
     };
 
     let mut files: Vec<(String, PathBuf)> = Vec::new();
@@ -382,13 +380,19 @@ fn install_bindings(ctx: &Ctx<'_>, hooks_dir: &Path, data_dir: &Path) -> Result<
     })?;
     globals.set("__pbGetenv", getenv)?;
 
-    let temp_dir = Function::new(ctx.clone(), || std::env::temp_dir().to_string_lossy().to_string())?;
+    let temp_dir = Function::new(ctx.clone(), || {
+        std::env::temp_dir().to_string_lossy().to_string()
+    })?;
     globals.set("__pbTempDir", temp_dir)?;
 
-    let random_string = Function::new(ctx.clone(), |length: i64| random_string(length.max(0) as usize))?;
+    let random_string = Function::new(ctx.clone(), |length: i64| {
+        random_string(length.max(0) as usize)
+    })?;
     globals.set("__pbRandomString", random_string)?;
 
-    let hash = Function::new(ctx.clone(), |alg: String, data: String| hash_hex(&alg, data.as_bytes()))?;
+    let hash = Function::new(ctx.clone(), |alg: String, data: String| {
+        hash_hex(&alg, data.as_bytes())
+    })?;
     globals.set("__pbHash", hash)?;
 
     let sleep = Function::new(ctx.clone(), |milliseconds: i64| {
@@ -405,6 +409,39 @@ fn install_bindings(ctx: &Ctx<'_>, hooks_dir: &Path, data_dir: &Path) -> Result<
     let data_dir = data_dir.to_string_lossy().to_string();
     let data_path = Function::new(ctx.clone(), move || data_dir.clone())?;
     globals.set("__pbDataDir", data_path)?;
+
+    let uc_first = Function::new(ctx.clone(), |value: Option<String>| {
+        pb_core::inflector::uc_first(&value.unwrap_or_default())
+    })?;
+    globals.set("__pbUcFirst", uc_first)?;
+
+    let sentenize = Function::new(ctx.clone(), |value: Option<String>| {
+        pb_core::inflector::sentenize(&value.unwrap_or_default())
+    })?;
+    globals.set("__pbSentenize", sentenize)?;
+
+    let snakecase = Function::new(ctx.clone(), |value: Option<String>| {
+        pb_core::inflector::snakecase(&value.unwrap_or_default())
+    })?;
+    globals.set("__pbSnakecase", snakecase)?;
+
+    let camelize = Function::new(ctx.clone(), |value: Option<String>| {
+        pb_core::inflector::camelize(&value.unwrap_or_default())
+    })?;
+    globals.set("__pbCamelize", camelize)?;
+
+    let slugify = Function::new(
+        ctx.clone(),
+        |value: Option<String>, delimiter: Option<String>| {
+            pb_core::inflector::slugify(&value.unwrap_or_default(), &delimiter.unwrap_or_default())
+        },
+    )?;
+    globals.set("__pbSlugify", slugify)?;
+
+    let singularize = Function::new(ctx.clone(), |value: Option<String>| {
+        pb_core::inflector::singularize(&value.unwrap_or_default())
+    })?;
+    globals.set("__pbSingularize", singularize)?;
 
     Ok(())
 }
@@ -750,6 +787,22 @@ const BOOTSTRAP: &str = r#"
     isAbs: (path) => String(path).startsWith("/")
   };
 
+  function inflectorString(value) {
+    return value === undefined || value === null ? "" : String(value);
+  }
+
+  globalThis.$inflector = {
+    ucFirst: (value) => __pbUcFirst(inflectorString(value)),
+    sentenize: (value) => __pbSentenize(inflectorString(value)),
+    snakecase: (value) => __pbSnakecase(inflectorString(value)),
+    camelize: (value) => __pbCamelize(inflectorString(value)),
+    slugify: (value, delimiter) => __pbSlugify(
+      inflectorString(value),
+      delimiter === undefined || delimiter === null ? "" : String(delimiter)
+    ),
+    singularize: (value) => __pbSingularize(inflectorString(value))
+  };
+
   globalThis.__hooks = __pbHooksDir();
 })();
 "#;
@@ -764,10 +817,7 @@ mod tests {
 
     fn temp_hooks(files: &[(&str, &str)]) -> PathBuf {
         let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "pb-js-test-{}-{id}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("pb-js-test-{}-{id}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for (name, source) in files {
@@ -882,6 +932,43 @@ mod tests {
             .unwrap();
         let trace = std::fs::read_to_string(dir.join("app.txt")).unwrap();
         assert_eq!(trace, format!("{}|", data_dir.display()));
+    }
+
+    #[test]
+    fn inflector_bindings_match_go_helpers() {
+        let dir = temp_hooks(&[(
+            "main.pb.js",
+            r#"
+            onRecordCreateRequest((e) => {
+              const out = [
+                $inflector.ucFirst("test test2"),
+                $inflector.ucFirst("дата"),
+                $inflector.sentenize(" hello world "),
+                $inflector.sentenize("hello world!"),
+                $inflector.snakecase("HelloWorld1HelloWorld2"),
+                $inflector.snakecase("testABR"),
+                $inflector.camelize("send_email"),
+                $inflector.camelize("1test-test2"),
+                $inflector.slugify("Здравей, свят!", "-"),
+                $inflector.slugify("ЗДРАВЕЙ, СВЯТ 123"),
+                $inflector.singularize("Statuses"),
+                $inflector.singularize("Children"),
+                $inflector.singularize("aardwolves")
+              ].join("|");
+              $os.writeFile(__pbHooksDir() + "/inflector.txt", out, 0o644);
+              e.next();
+            });
+            "#,
+        )]);
+        let engine = HookEngine::load(&dir).unwrap();
+        engine
+            .call("onRecordCreateRequest", &["posts".into()], event())
+            .unwrap();
+        let out = std::fs::read_to_string(dir.join("inflector.txt")).unwrap();
+        assert_eq!(
+            out,
+            "Test test2|Дата|Hello world.|Hello world!|hello_world1_hello_world2|test_abr|SendEmail|1testTest2|zdravei-svqt|zdraveisvqt123|Status|Child|aardwolf"
+        );
     }
 
     #[test]

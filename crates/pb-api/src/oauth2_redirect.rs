@@ -135,9 +135,14 @@ pub async fn oauth2_redirect(
         }
 
         // Ask for manual confirmation to minimize the risk of XSRF attack
-        // vectors. Custom clients without a connection IP are excluded for
-        // backward compatibility.
-        if !connection_ip.is_empty() && real_ip != connection_ip {
+        // vectors. Custom clients without a connection IP are excluded from
+        // the IP check for backward compatibility, but an explicit
+        // `@oauth2RequireConfirmation` client flag still forces confirmation.
+        let require_confirmation = broker
+            .get_client_value(&data.state, realtime::OAUTH2_REQUIRE_CONFIRMATION_KEY)
+            .as_deref()
+            == Some("true");
+        if require_confirmation || (!connection_ip.is_empty() && real_ip != connection_ip) {
             let key = pb_core::ids::random_string(50);
             let encoded = serde_json::to_string(&data).unwrap_or_default();
             broker.set_client_value(&data.state, &key, encoded);
